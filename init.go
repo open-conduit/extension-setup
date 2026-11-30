@@ -112,12 +112,9 @@ type Setup struct{}
 
 var _ extension.Setup = Setup{}
 
-// setupUsage is what `init setup` advertises. --base-url (with --models,
-// --api-key-secret and --no-api-key) writes ChatScope, but stays out of it
-// until the chat-completions executor resumes a session after a package's
-// wait operation (setup.ask, setup.ask_secret): until then such a session
-// stalls on its first question.
-const setupUsage = "[--scope ID]"
+// setupUsage is what `init setup` advertises: the Claude Code scope, or
+// with --base-url the ChatScope on an OpenAI-compatible endpoint.
+const setupUsage = "[--scope ID] [--base-url URL --models M1,M2 [--api-key-secret NAME | --no-api-key]]"
 
 func (Setup) SetupInfo() extension.SetupInfo {
 	return extension.SetupInfo{Type: Type, Summary: "a scope for setting Open Conduit up from the web view", Usage: setupUsage, FirstRun: true}

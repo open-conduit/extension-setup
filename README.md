@@ -17,9 +17,16 @@ A session's agent must have no shell, so the setup route refuses every binding b
 
 Everything else is refused, including codex: its sandbox limits what a command may do, but its agent can still run commands and read files. On every executor the binding may have only `read_context`, `wait`, `declare_outcome` and `setup.*`.
 
-`open-conduit init setup` writes the `claude-code` scope. The session's Work context and `setup.read` both name the executor, so the playbook runs `claude-code.status` only on Claude Code. A `chat-completions` setup scope is a `chat-completions` binding with `base_url`, `models` (the model is chosen per session on the Setup page, as on Claude Code), `api_key_secret`, `playbook: setup` and `args: session`.
+`open-conduit init setup` writes the `claude-code` scope. The session's Work context and `setup.read` both name the executor, so the playbook runs `claude-code.status` only on Claude Code.
 
-`init setup` doesn't offer that scope yet, because a session on `chat-completions` doesn't resume after it asks a question or asks for a secret. The executor ends its turn only on core's own `wait` and `declare_outcome`, not on a package's wait operation such as `setup.ask`, so it keeps going on authority that `setup.ask` has already released. That fix belongs to Open Conduit's `chat-completions` executor. Once core has it, `init setup` will offer the endpoint.
+When the model is behind an OpenAI-compatible endpoint (OpenRouter, LiteLLM) rather than Claude Code, start there instead:
+
+```sh
+open-conduit init setup --base-url https://openrouter.ai/api/v1 --models anthropic/claude-opus-5.5,anthropic/claude-sonnet-5.5
+open-conduit secret set model-api-key
+```
+
+That writes a `chat-completions` binding with `base_url`, `models` (the first is the default; the model is chosen per session on the Setup page, as on Claude Code), `api_key_secret`, `playbook: setup` and `args: session`. The endpoint's key is the stored secret `model-api-key`, added on the Secrets page or with `open-conduit secret set` before the first session; `--api-key-secret NAME` names another, and `--no-api-key` is for an endpoint that takes none (a local LiteLLM, say). A session there asks questions and asks for secrets as on Claude Code: the executor ends its turn when `setup.ask` or `setup.ask_secret` parks the session, and resumes the conversation with the answer.
 
 The package speaks only Open Conduit's extension protocol, through `protocol/sdk`. It is built from this repository and doesn't run inside Open Conduit.
 
