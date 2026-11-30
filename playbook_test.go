@@ -76,3 +76,24 @@ func TestPlaybookWorkScopeModelCredential(t *testing.T) {
 		t.Errorf("the reference the playbook proposes is refused: %v", err)
 	}
 }
+
+// A session may run on an executor with no Claude Code behind it, so the
+// playbook says which executors setup runs on, has the agent learn its own
+// from read_context before any Claude Code probe, and reuses the
+// credential setup.read lists rather than asking for it again.
+func TestPlaybookExecutors(t *testing.T) {
+	playbook, err := os.ReadFile("playbooks/setup.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, session, ok := strings.Cut(string(playbook), "## In a browser session\n")
+	if !ok {
+		t.Fatal("the playbook has no browser session section")
+	}
+	session, _, _ = strings.Cut(session, "\n## ")
+	for _, want := range []string{"`read_context`", "`executor`", "`claude-code`", "`chat-completions`", "runs no process", "On `claude-code`, start with `setup.probe` `claude-code.status`", "`session.credentials`", "never ask for it again"} {
+		if !strings.Contains(session, want) {
+			t.Errorf("the session section doesn't say %s", want)
+		}
+	}
+}

@@ -11,10 +11,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,6 +87,9 @@ func TestDaemonSetupSession(t *testing.T) {
 	for name, b := range map[string]map[string]any{
 		"a shell": {"name": "agent", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": []string{"read_context"},
 			"secret_names": []any{}, "config": map[string]any{"command": "true"}},
+		// A sandbox still lets the agent run commands and read files.
+		"codex in a read-only sandbox": {"name": "agent", "executor": "codex", "requires": map[string]any{"toolbelt": "mcp"}, "operations": []string{"read_context"},
+			"secret_names": []any{}, "config": map[string]any{"sandbox": "read-only"}},
 		"built-in tools on": func() map[string]any {
 			b := setupBinding(fake, claude.Path)
 			delete(b["config"].(map[string]any), "builtin_tools")
@@ -130,7 +139,7 @@ func TestDaemonSetupSession(t *testing.T) {
 		w, _ := c.Work(ctx, session.WorkID)
 		return w
 	}
-	if w := work(); w.Kind != "setup.session" || w.Display == nil || w.Display.Title != "Setup session" || w.Context == nil || string(w.Context.Data) != `{"model":"sonnet","grants":["shell"]}` {
+	if w := work(); w.Kind != "setup.session" || w.Display == nil || w.Display.Title != "Setup session" || w.Context == nil || string(w.Context.Data) != `{"model":"sonnet","grants":["shell"],"executor":"claude-code"}` {
 		t.Fatalf("session: %+v", w)
 	}
 	if got := ids(scope); got != "" {
@@ -341,6 +350,192 @@ func TestDaemonModelCredential(t *testing.T) {
 			if strings.Contains(s, canary) {
 				t.Errorf("the key is in the %s", name)
 			}
+		}
+	}
+}
+
+// TestDaemonChatSetupSession runs a session to its end on the
+// chat-completions executor, which runs no process, against a fake
+// OpenAI-compatible endpoint, with the scope `init setup --base-url`
+// writes: the binding check takes it for its no_process, every request uses
+// the model the operator chose from the binding's models and sends the key,
+// read_context says which executor the session runs on, and the agent's
+// message arrives as on Claude Code.
+func TestDaemonChatSetupSession(t *testing.T) {
+	const key = "sk-setup-chat-9d2e"
+	var mu sync.Mutex
+	type request struct {
+		auth, model string
+		tools       []string
+		messages    string
+	}
+	var got []request
+	call := func(id, name, args string) string {
+		b, _ := json.Marshal(args)
+		return `{"model":"x","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"` + id + `","type":"function","function":{"name":"` + name + `","arguments":` + string(b) + `}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`
+	}
+	replies := []string{
+		call("c1", "read_context", `{}`),
+		call("c2", "setup_say", `{"text":"I run on a Chat Completions endpoint, so there is no Claude Code to check."}`),
+		call("c3", "declare_outcome", `{"kind":"completed","summary":"said hello"}`),
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			Model string `json:"model"`
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
+			Messages json.RawMessage `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		req := request{auth: r.Header.Get("Authorization"), model: body.Model, messages: string(body.Messages)}
+		for _, tool := range body.Tools {
+			req.tools = append(req.tools, tool.Function.Name)
+		}
+		mu.Lock()
+		got = append(got, req)
+		reply := `{"error":{"message":"script exhausted"}}`
+		if len(replies) > 0 {
+			reply, replies = replies[0], replies[1:]
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, reply)
+	}))
+	t.Cleanup(srv.Close)
+
+	var scope map[string]any
+	if err := json.Unmarshal(setup.ChatScope("setup", setup.Endpoint{BaseURL: srv.URL + "/v1", Models: []string{"fake-a", "fake-b"}, Secret: "router"}), &scope); err != nil {
+		t.Fatal(err)
+	}
+	// The scope `init setup --base-url` writes, with the key in the
+	// environment rather than the store and no playbook text.
+	scope["secret_refs"] = map[string]any{"router": "env:SETUP_CHAT_KEY"}
+	binding := scope["bindings"].([]any)[0].(map[string]any)
+	binding["config"].(map[string]any)["playbook"] = "-"
+	file, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{}, "connections": []any{}, "scopes": []any{scope}})
+	d := extensiontest.Daemon(t, extensiontest.Package("."), extensiontest.Options{Config: file, Env: []string{"SETUP_CHAT_KEY=" + key}})
+	c := d.Client()
+	ctx := context.Background()
+
+	res, err := c.InvokeAction(ctx, client.ActionTarget{ScopeID: "setup"}, "setup", "start", "fake-b", "start")
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	session := client.ActionTarget{WorkID: res.Event.RoutedWorkID}
+	work := func() client.Work {
+		w, _ := c.Work(ctx, session.WorkID)
+		return w
+	}
+	if w := work(); w.Context == nil || string(w.Context.Data) != `{"model":"fake-b","executor":"chat-completions"}` {
+		t.Fatalf("session: %+v", w)
+	}
+	d.Until("the session finished", 30*time.Second, func() bool { return work().State == "completed" })
+	page, _ := c.Events(ctx, url.Values{"work_id": {session.WorkID}, "type": {"setup.message"}})
+	if len(page.Items) != 1 || !strings.Contains(string(page.Items[0].Data.Data), "Chat Completions endpoint") {
+		t.Fatalf("said: %+v", page.Items)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("requests: %d", len(got))
+	}
+	for i, r := range got {
+		if r.model != "fake-b" || r.auth != "Bearer "+key {
+			t.Errorf("request %d: model %q, auth %q", i, r.model, r.auth)
+		}
+		if !slices.Contains(r.tools, "setup_ask") || slices.ContainsFunc(r.tools, func(n string) bool {
+			return !strings.HasPrefix(n, "setup_") && !slices.Contains([]string{"read_context", "wait", "declare_outcome"}, n)
+		}) {
+			t.Errorf("request %d offered %v", i, r.tools)
+		}
+	}
+	if !strings.Contains(got[1].messages, `\"executor\":\"chat-completions\"`) {
+		t.Errorf("read_context didn't say the executor: %s", got[1].messages)
+	}
+	if strings.Contains(d.Log(), key) {
+		t.Error("the key is in the daemon log")
+	}
+}
+
+// TestDaemonCredentialOnce: a session started with the stored model key
+// learns from setup.read which secret its credential is, without the
+// reference, and proposes that secret for the work scope. The operator
+// stored it once, on the Secrets page, and is never asked for it again.
+func TestDaemonCredentialOnce(t *testing.T) {
+	fake := t.TempDir()
+	turn := extensiontest.Turn{State: "finished", Calls: []extensiontest.Call{
+		{Operation: "setup.read", RequestID: "r1", Input: map[string]any{}},
+		{Operation: "setup.propose", RequestID: "p1", Input: map[string]any{"op": "add", "pointer": "/scopes/-",
+			"value": map[string]any{"id": "work", "name": "Work", "secret_refs": map[string]any{setup.ModelSecret: "stored:" + setup.ModelSecret}},
+			"why":   "this machine has no Claude login, so the project's agent uses the key you stored for this session"}},
+	}}
+	claude, err := extensiontest.FakeClaude(fake, turn, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scope map[string]any
+	if err := json.Unmarshal(setup.Scope("setup"), &scope); err != nil {
+		t.Fatal(err)
+	}
+	binding := scope["bindings"].([]any)[0].(map[string]any)
+	binding["requires"] = map[string]any{"toolbelt": "mcp", "inject": true, "resume": true}
+	config := binding["config"].(map[string]any)
+	config["binary"], config["playbook"], config["cold_turns"] = claude.Path, "-", "resume"
+	config["env"] = map[string]string{"CLAUDE_CONFIG_DIR": filepath.Join(fake, "claude-config")}
+	file, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{}, "connections": []any{}, "scopes": []any{scope}})
+	d := extensiontest.Daemon(t, extensiontest.Package("."), extensiontest.Options{Config: file})
+	c := d.Client()
+	ctx := context.Background()
+	if _, err := c.SetSecret(ctx, setup.ModelSecret, "sk-ant-once", "file"); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	// Without the grant the session runs on the Claude login and has no
+	// credential of its own to offer.
+	for n, input := range []string{"opus", "opus +model"} {
+		res, err := c.InvokeAction(ctx, client.ActionTarget{ScopeID: "setup"}, "setup", "start", input, "start-"+strconv.Itoa(n))
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		id := res.Event.RoutedWorkID
+		d.Until("the session finished", 30*time.Second, func() bool {
+			w, _ := c.Work(ctx, id)
+			return w.State == "completed"
+		})
+		played, _ := claude.Turn(n + 1)
+		results := map[string]extensiontest.Result{}
+		for _, r := range played.Results {
+			results[r.RequestID] = r
+		}
+		var read struct {
+			Data struct {
+				Session struct {
+					Executor    string
+					Credentials []setup.Credential
+				}
+			}
+		}
+		want := []setup.Credential{}
+		if input != "opus" {
+			want = []setup.Credential{{Secret: setup.ModelSecret, For: "ANTHROPIC_API_KEY"}}
+		}
+		if err := json.Unmarshal([]byte(results["r1"].Text), &read); err != nil || read.Data.Session.Executor != "claude-code" || mustJSONString(read.Data.Session.Credentials) != mustJSONString(want) {
+			t.Fatalf("%s: setup.read's session: %s %v", input, results["r1"].Text, err)
+		}
+		if strings.Contains(results["r1"].Text, "stored:") || results["p1"].IsError {
+			t.Fatalf("%s: read %s, propose %+v", input, results["r1"].Text, results["p1"])
+		}
+		review, err := c.WorkConfigCandidate(ctx, id)
+		if err != nil || len(review.Changes) != 1 || review.Changes[0].State != "proposed" {
+			t.Fatalf("%s: the proposed change: %s %v", input, mustJSONString(review), err)
+		}
+		page, _ := c.Events(ctx, url.Values{"work_id": {id}})
+		if all := mustJSONString(page.Items); strings.Contains(all, "stored:") || strings.Contains(all, "setup.question") {
+			t.Fatalf("%s: an Event carries the reference, or the session asked: %s", input, all)
 		}
 	}
 }

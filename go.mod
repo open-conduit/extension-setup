@@ -2,7 +2,7 @@ module github.com/open-conduit/extension-setup
 
 go 1.24.2
 
-require github.com/open-conduit/open-conduit v1.14.1-0.20261122183130-e9b34b1fe48a
+require github.com/open-conduit/open-conduit v1.14.1-0.20261130001745-2b76d07d599c
 
 require (
 	cel.dev/expr v0.24.0 // indirect
@@ -81,6 +81,10 @@ require (
 	github.com/in-toto/attestation v1.1.2 // indirect
 	github.com/in-toto/in-toto-golang v0.9.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+	github.com/jackc/pgx/v5 v5.7.5 // indirect
+	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/jedisct1/go-minisign v0.0.0-20211028175153-1c139d1cc84b // indirect
 	github.com/josharian/intern v1.0.0 // indirect
 	github.com/letsencrypt/boulder v0.0.0-20240620165639-de9c06129bec // indirect

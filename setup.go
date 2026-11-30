@@ -62,6 +62,14 @@ const (
 	SchemaTool     = "setup.tool.v1"
 )
 
+// Session is a session's Work context: the operator's start, and the
+// executor the session runs on, so the agent asks only that executor's
+// probes (claude-code.status on claude-code).
+type Session struct {
+	Start
+	Executor string `json:"executor,omitempty"`
+}
+
 // Message roles.
 const (
 	RoleAgent    = "agent"
@@ -147,32 +155,41 @@ func ValidateExtension(config json.RawMessage, secretNames []string) error {
 	return strict(config, &c)
 }
 
-// Executor is the one executor a setup route may bind: the only one whose
-// shell can be turned off. Codex's sandbox limits what a command may do, but
-// its agent can still run commands and read files, which the no-shell rule
-// exists to prevent.
+// Executor is the executor a setup session runs on by default, and the one
+// executor that runs a process a session may still have: Claude Code with
+// its built-in tools off ("builtin_tools": []).
 const Executor = "claude-code"
+
+// ChatCompletions is the executor a scope on an OpenAI-compatible endpoint
+// runs a session on. It runs no process the agent controls.
+const ChatCompletions = "chat-completions"
 
 // builtins are the core operations a session's agent may have besides the
 // extension's own.
 var builtins = []string{"read_context", "wait", "declare_outcome"}
 
-// ValidateBinding refuses an agent a session must not run: one on another
-// executor, one with Claude Code's built-in tools (a shell, file access) on,
-// or one granted operations beyond the builtins and setup.*. Without a
-// shell, everything the agent learns or says goes through the toolbelt, and
+// ValidateBinding refuses an agent a session must not run: one on an
+// executor that runs a process the agent controls, unless it is Claude Code
+// with its built-in tools (a shell, file access) off, or one granted
+// operations beyond the builtins and setup.*. An executor that declares
+// no_process (chat-completions) is judged by that, whatever its name. A
+// sandbox doesn't count: codex's still lets the agent run commands and
+// read files, which the no-shell rule exists to prevent. Without a shell,
+// everything the agent learns or says goes through the toolbelt, and
 // nothing it is granted can change the config. More (a shell, GitHub's
 // operations) is the binding's grants: the operator turns them on for one
 // session, and the config file is their ceiling, so they are not checked.
 func ValidateBinding(b extension.RouteBinding) error {
-	if b.Executor != Executor {
-		return errors.New(`a setup session runs on the claude-code executor, the only one that can turn its shell off ("builtin_tools": []); a sandbox such as codex's still lets the agent run commands and read files`)
-	}
-	var c struct {
-		BuiltinTools *[]string `json:"builtin_tools"`
-	}
-	if json.Unmarshal(b.Config, &c) != nil || c.BuiltinTools == nil || len(*c.BuiltinTools) > 0 {
-		return errors.New(`set "builtin_tools": [] so the agent has no shell or file access`)
+	if !b.Capabilities.NoProcess {
+		if b.Executor != Executor {
+			return errors.New(`a setup session runs on an executor that runs no process (no_process, such as chat-completions), or on claude-code with its shell off ("builtin_tools": []); a sandbox such as codex's still lets the agent run commands and read files`)
+		}
+		var c struct {
+			BuiltinTools *[]string `json:"builtin_tools"`
+		}
+		if json.Unmarshal(b.Config, &c) != nil || c.BuiltinTools == nil || len(*c.BuiltinTools) > 0 {
+			return errors.New(`set "builtin_tools": [] so the agent has no shell or file access`)
+		}
 	}
 	for _, op := range b.Operations {
 		if !slices.Contains(builtins, op) && !strings.HasPrefix(op, Type+".") {

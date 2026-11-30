@@ -2,13 +2,30 @@
 
 Open Conduit's web setup assistant, as an installed extension package.
 
-From the web view's Setup page, the operator starts a session: a Claude Code agent running the setup playbook looks at the machine, says what it finds, asks what the operator wants and proposes config changes. The operator approves or rejects each one, validates them, and applies them. The agent never changes the config itself.
+From the web view's Setup page, the operator starts a session: an agent running the setup playbook looks at the machine, says what it finds, asks what the operator wants and proposes config changes. The operator approves or rejects each one, validates them, and applies them. The agent never changes the config itself.
 
 A session can ask for a credential in the page: `setup.ask_secret` draws a password field and a file picker (for a multi-line value such as a GitHub App's private key) through the public `extension.Action.Secret` contract, the web view stores the value as the signed-in operator, and the agent learns only that the name is stored.
 
-A first-run session needs a model credential before it can do anything. With no Claude login on the machine, the operator adds `anthropic-api-key` on the Secrets page and turns on the `model` grant when starting the session. The key reaches only a session that took the grant, so a session without it keeps using a Claude login. A session that takes the grant before the key is stored fails its attempt.
+A first-run session needs a model credential before it can do anything. With no Claude login on the machine, the operator adds `anthropic-api-key` on the Secrets page and turns on the `model` grant when starting the session. The key reaches only a session that took the grant, so a session without it keeps using a Claude login. A session that takes the grant before the key is stored fails its attempt. The operator stores it once: `setup.read` tells the session which secret its own credential is, and the playbook proposes that secret for the work scope rather than asking for it again.
 
-Sessions run only on `claude-code`, because it is the one executor whose shell can be turned off. Codex's sandbox limits what a command may do, but its agent can still run commands and read files.
+## Which executors setup runs on
+
+A session's agent must have no shell, so the setup route refuses every binding but these:
+
+- **An executor that runs no process** the agent controls: one that declares `no_process` in its capabilities, whatever its name. `chat-completions` is one. Its agent reaches the world only through the toolbelt.
+- **`claude-code` with its shell off** (`"builtin_tools": []`). The operator may still turn a shell on for one session with the `shell` grant.
+
+Everything else is refused, including codex: its sandbox limits what a command may do, but its agent can still run commands and read files. On every executor the binding may have only `read_context`, `wait`, `declare_outcome` and `setup.*`.
+
+`open-conduit init setup` writes the `claude-code` scope. To start on an OpenAI-compatible endpoint (OpenRouter, LiteLLM, a local server) instead, give it the endpoint and the models a session may choose:
+
+```sh
+open-conduit init setup --base-url https://openrouter.ai/api/v1 --models anthropic/claude-sonnet-4,openai/gpt-5
+```
+
+That writes a `chat-completions` binding with that `base_url`, `models` (the first is the default), `playbook: setup` and `args: session`, sending the stored secret `model-api-key` as its bearer token (`--api-key-secret NAME` names another, `--no-api-key` sends none). Store the key on the Secrets page, or with `open-conduit secret set model-api-key`, before the first session. The model is chosen per session on the Setup page, as on Claude Code. The session's Work context and `setup.read` both name the executor, so the playbook runs `claude-code.status` only on Claude Code.
+
+On `chat-completions`, a session that asks a question or asks for a secret doesn't resume yet. The executor ends its turn only on core's own `wait` and `declare_outcome`, not on a package's wait operation such as `setup.ask`, so it keeps going on authority that `setup.ask` has already released. That fix belongs to Open Conduit's `chat-completions` executor.
 
 The package speaks only Open Conduit's extension protocol, through `protocol/sdk`. It is built from this repository and doesn't run inside Open Conduit.
 
@@ -44,4 +61,4 @@ make certify OPEN_CONDUIT_REF=v1.10.0
 The tests run on core's test tooling, so none needs a real service or a real Claude Code:
 
 - `store_test.go` runs the KV store over `protocol/sdk/sdktest`, an in-memory host.
-- `daemon_session_test.go` and `daemon_changeset_test.go` run the package in the real daemon with `extensiontest`, with a scripted stand-in for the Claude Code CLI, and check the Setup page through the management client's pages, panels and actions. `extensiontest` builds `open-conduit` and `os` at the version `go.mod` pins, from its `tool` directives. CI runs `make check`, and `make certify` against Open Conduit's `main` and its latest release. A release older than the commit `go.mod` requires is skipped.
+- `daemon_session_test.go` and `daemon_changeset_test.go` run the package in the real daemon with `extensiontest`, with a scripted stand-in for the Claude Code CLI or a fake OpenAI-compatible endpoint (`httptest`) for `chat-completions`, and check the Setup page through the management client's pages, panels and actions. `extensiontest` builds `open-conduit` and `os` at the version `go.mod` pins, from its `tool` directives. CI runs `make check`, and `make certify` against Open Conduit's `main` and its latest release. A release older than the commit `go.mod` requires is skipped.

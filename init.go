@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
 )
@@ -36,7 +39,24 @@ func DefaultGrants() []any {
 	}
 }
 
-var scopeID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+var (
+	scopeID   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+	modelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$`)
+)
+
+// ChatSecret is the secret a scope on a Chat Completions endpoint sends as
+// its bearer token, unless `init setup` is given another.
+const ChatSecret = "model-api-key"
+
+// Endpoint is an OpenAI-compatible Chat Completions endpoint for a setup
+// scope (OpenRouter, LiteLLM, a local server): its API root, the models a
+// session may choose (the first is the default) and the secret holding its
+// key ("" sends none).
+type Endpoint struct {
+	BaseURL string
+	Models  []string
+	Secret  string
+}
 
 // Scope is a setup scope with the given ID: the `setup` entry and route,
 // bound to a Claude Code agent with its built-in tools off, the toolbelt as
@@ -44,17 +64,43 @@ var scopeID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 // operator may turn on DefaultGrants for one session), starting on the setup playbook in session
 // mode. It passes ValidateBinding.
 func Scope(id string) json.RawMessage {
+	return scope(id, map[string]any{"name": "agent", "executor": Executor, "requires": map[string]any{"toolbelt": "mcp"},
+		"secret_names": []string{}, "grants": DefaultGrants(),
+		"config": map[string]any{"playbook": "setup", "args": "session", "builtin_tools": []string{}, "strict_mcp": true, "models": DefaultModels}},
+		map[string]any{ModelSecret: "stored:" + ModelSecret})
+}
+
+// ChatScope is a setup scope with the given ID whose sessions run on a Chat
+// Completions endpoint (the chat-completions executor, which runs no
+// process: its agent reaches the world only through the toolbelt). The
+// model each session uses is the operator's choice when starting it, from
+// the endpoint's Models. Its key, when it takes one, is a stored secret
+// the operator adds on the Secrets page before the first session. It
+// passes ValidateBinding.
+func ChatScope(id string, e Endpoint) json.RawMessage {
+	config := map[string]any{"base_url": e.BaseURL, "model": e.Models[0], "models": e.Models, "playbook": "setup", "args": "session"}
+	names, refs := []string{}, map[string]any{}
+	if e.Secret != "" {
+		config["api_key_secret"] = e.Secret
+		names, refs = []string{e.Secret}, map[string]any{e.Secret: "stored:" + e.Secret}
+	}
+	return scope(id, map[string]any{"name": "agent", "executor": ChatCompletions, "requires": map[string]any{"toolbelt": "sdk"},
+		"secret_names": names, "config": config}, refs)
+}
+
+// scope is a setup scope around its agent binding, which it gives the
+// operations a session may have.
+func scope(id string, binding map[string]any, refs map[string]any) json.RawMessage {
 	ops := append(append([]string{}, builtins...), Operations()...)
+	binding["operations"] = ops
 	scope := map[string]any{
 		"id": id, "name": "Setup",
 		"authorization": map[string]any{"connections": []string{}, "read_scopes": []string{}, "operations": ops},
 		"extensions":    []any{map[string]any{"name": Type, "type": Type, "secret_names": []string{}, "config": map[string]any{}}},
 		"routes": []any{map[string]any{"name": Type, "handler": Type, "binding": "agent", "active_policy": "inject",
 			"unsupported_fallback": "queue", "error_fallback": "queue", "config": map[string]any{}}},
-		"bindings": []any{map[string]any{"name": "agent", "executor": Executor, "requires": map[string]any{"toolbelt": "mcp"},
-			"operations": ops, "secret_names": []string{}, "grants": DefaultGrants(),
-			"config": map[string]any{"playbook": "setup", "args": "session", "builtin_tools": []string{}, "strict_mcp": true, "models": DefaultModels}}},
-		"secret_refs": map[string]any{ModelSecret: "stored:" + ModelSecret},
+		"bindings":    []any{binding},
+		"secret_refs": refs,
 	}
 	b, _ := json.Marshal(scope)
 	return b
@@ -66,25 +112,86 @@ type Setup struct{}
 
 var _ extension.Setup = Setup{}
 
+const setupUsage = "[--scope ID] [--base-url URL --models M1,M2 [--api-key-secret NAME | --no-api-key]]"
+
 func (Setup) SetupInfo() extension.SetupInfo {
-	return extension.SetupInfo{Type: Type, Summary: "a scope for setting Open Conduit up from the web view", Usage: "[--scope ID]", FirstRun: true}
+	return extension.SetupInfo{Type: Type, Summary: "a scope for setting Open Conduit up from the web view, on Claude Code or an OpenAI-compatible endpoint", Usage: setupUsage, FirstRun: true}
 }
 
 func (Setup) Setup(_ context.Context, _ extension.SetupHost, args []string) (extension.SetupResult, error) {
+	usage := func(format string, a ...any) (extension.SetupResult, error) {
+		return extension.SetupResult{}, fmt.Errorf("%w: "+format+" (usage: init setup "+setupUsage+")", append([]any{extension.ErrSetupUsage}, a...)...)
+	}
 	id := DefaultScopeID
+	var e Endpoint
+	secret, noKey, models := "", false, ""
 	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "--scope" && i+1 < len(args):
-			id = args[i+1]
+		flag := args[i]
+		value := func() (string, bool) {
+			if i+1 >= len(args) {
+				return "", false
+			}
 			i++
+			return args[i], true
+		}
+		var ok bool
+		switch flag {
+		case "--scope":
+			id, ok = value()
+		case "--base-url":
+			e.BaseURL, ok = value()
+		case "--models":
+			models, ok = value()
+		case "--api-key-secret":
+			secret, ok = value()
+		case "--no-api-key":
+			noKey, ok = true, true
 		default:
-			return extension.SetupResult{}, fmt.Errorf("%w: unknown argument %q (usage: init setup [--scope ID])", extension.ErrSetupUsage, args[i])
+			return usage("unknown argument %q", flag)
+		}
+		if !ok {
+			return usage("%s needs a value", flag)
 		}
 	}
 	if !scopeID.MatchString(id) {
-		return extension.SetupResult{}, fmt.Errorf("%w: --scope must be a scope ID such as setup", extension.ErrSetupUsage)
+		return usage("--scope must be a scope ID such as setup")
 	}
-	return extension.SetupResult{Scope: Scope(id),
-		Summary: []string{"Added scope " + id + ": start a setup session from it in the web view."},
-		Next:    []string{"open-conduit serve", "open-conduit web"}}, nil
+	if e.BaseURL == "" {
+		if models != "" || secret != "" || noKey {
+			return usage("--models, --api-key-secret and --no-api-key go with --base-url")
+		}
+		return extension.SetupResult{Scope: Scope(id),
+			Summary: []string{"Added scope " + id + ": start a setup session from it in the web view. Its sessions run on Claude Code."},
+			Next:    []string{"open-conduit serve", "open-conduit web"}}, nil
+	}
+	if u, err := url.Parse(e.BaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return usage("--base-url must be an http or https URL with a host and no credentials, query or fragment, such as https://openrouter.ai/api/v1")
+	}
+	for _, m := range strings.Split(models, ",") {
+		if m = strings.TrimSpace(m); m != "" && !slices.Contains(e.Models, m) {
+			if !modelName.MatchString(m) {
+				return usage("--models: %q is not a model name", m)
+			}
+			e.Models = append(e.Models, m)
+		}
+	}
+	if len(e.Models) == 0 {
+		return usage("--base-url needs --models, the models a session may choose (the first is the default)")
+	}
+	switch {
+	case noKey && secret != "":
+		return usage("give --api-key-secret or --no-api-key, not both")
+	case noKey:
+	case secret == "":
+		e.Secret = ChatSecret
+	case !secretName.MatchString(secret):
+		return usage("--api-key-secret must be a secret name such as %s", ChatSecret)
+	default:
+		e.Secret = secret
+	}
+	summary := []string{"Added scope " + id + ": start a setup session from it in the web view. Its sessions run on " + e.BaseURL + " (" + strings.Join(e.Models, ", ") + ")."}
+	if e.Secret != "" {
+		summary = append(summary, "Before the first session, add the endpoint's API key as "+e.Secret+" on the Secrets page, or with: open-conduit secret set "+e.Secret)
+	}
+	return extension.SetupResult{Scope: ChatScope(id, e), Summary: summary, Next: []string{"open-conduit serve", "open-conduit web"}}, nil
 }
