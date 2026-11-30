@@ -17,15 +17,9 @@ A session's agent must have no shell, so the setup route refuses every binding b
 
 Everything else is refused, including codex: its sandbox limits what a command may do, but its agent can still run commands and read files. On every executor the binding may have only `read_context`, `wait`, `declare_outcome` and `setup.*`.
 
-`open-conduit init setup` writes the `claude-code` scope. To start on an OpenAI-compatible endpoint (OpenRouter, LiteLLM, a local server) instead, give it the endpoint and the models a session may choose:
+`open-conduit init setup` writes the `claude-code` scope. The session's Work context and `setup.read` both name the executor, so the playbook runs `claude-code.status` only on Claude Code. A `chat-completions` setup scope is a `chat-completions` binding with `base_url`, `models` (the model is chosen per session on the Setup page, as on Claude Code), `api_key_secret`, `playbook: setup` and `args: session`.
 
-```sh
-open-conduit init setup --base-url https://openrouter.ai/api/v1 --models anthropic/claude-sonnet-4,openai/gpt-5
-```
-
-That writes a `chat-completions` binding with that `base_url`, `models` (the first is the default), `playbook: setup` and `args: session`, sending the stored secret `model-api-key` as its bearer token (`--api-key-secret NAME` names another, `--no-api-key` sends none). Store the key on the Secrets page, or with `open-conduit secret set model-api-key`, before the first session. The model is chosen per session on the Setup page, as on Claude Code. The session's Work context and `setup.read` both name the executor, so the playbook runs `claude-code.status` only on Claude Code.
-
-On `chat-completions`, a session that asks a question or asks for a secret doesn't resume yet. The executor ends its turn only on core's own `wait` and `declare_outcome`, not on a package's wait operation such as `setup.ask`, so it keeps going on authority that `setup.ask` has already released. That fix belongs to Open Conduit's `chat-completions` executor.
+`init setup` doesn't offer that scope yet, because a session on `chat-completions` doesn't resume after it asks a question or asks for a secret. The executor ends its turn only on core's own `wait` and `declare_outcome`, not on a package's wait operation such as `setup.ask`, so it keeps going on authority that `setup.ask` has already released. That fix belongs to Open Conduit's `chat-completions` executor. Once core has it, `init setup` will offer the endpoint.
 
 The package speaks only Open Conduit's extension protocol, through `protocol/sdk`. It is built from this repository and doesn't run inside Open Conduit.
 

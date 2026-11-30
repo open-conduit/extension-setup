@@ -250,12 +250,8 @@ func candidate(ctx context.Context, host inproc.ConfigHost, cs changeSet, st map
 	return out, ids, diags
 }
 
-// refsPattern is a secret reference, as `config set` accepts one: one of
-// the local schemes, or <scheme>:<reference> for a scheme a package may
-// provide (aws-sm:, where a secrets manager is the daemon's store, so
-// setup.ask_secret may report one). Which provider schemes are installed
-// is the host's to say: validating the candidate reports one that isn't.
-var refsPattern = regexp.MustCompile(`^(stored:[a-z][a-z0-9_-]{0,62}|keyring:[a-z][a-z0-9_-]{0,62}|file:[a-z][a-z0-9_-]{0,62}|env:[A-Za-z_][A-Za-z0-9_]*|cmd:[^\r\n]+|[a-z][a-z0-9-]{1,30}:[^\s]{1,1000})$`)
+// refsPattern is a secret reference, as `config set` accepts one.
+var refsPattern = regexp.MustCompile(`^(stored:[a-z][a-z0-9_-]{0,62}|keyring:[a-z][a-z0-9_-]{0,62}|file:[a-z][a-z0-9_-]{0,62}|env:[A-Za-z_][A-Za-z0-9_]*|cmd:[^\r\n]+)$`)
 
 // underSecretRefs reports whether pointer addresses a value in a
 // secret_refs object.
@@ -303,7 +299,7 @@ func checkReferences(pointer string, value json.RawMessage) error {
 		walk(v, isSecretRefs(pointer))
 	}
 	if bad {
-		return refuse("not_a_reference", "a secret_refs value is a reference (stored:, keyring:, file:, env:, cmd:, or a provider's such as aws-sm:): ask for the secret with setup.ask_secret and propose stored:NAME")
+		return refuse("not_a_reference", "a secret_refs value is a reference (stored:, keyring:, file:, env:, cmd:): ask for the secret with setup.ask_secret and propose stored:NAME")
 	}
 	return nil
 }
