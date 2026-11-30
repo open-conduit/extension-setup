@@ -363,61 +363,12 @@ func TestDaemonModelCredential(t *testing.T) {
 // message arrives as on Claude Code.
 func TestDaemonChatSetupSession(t *testing.T) {
 	const key = "sk-setup-chat-9d2e"
-	var mu sync.Mutex
-	type request struct {
-		auth, model string
-		tools       []string
-		messages    string
-	}
-	var got []request
-	call := func(id, name, args string) string {
-		b, _ := json.Marshal(args)
-		return `{"model":"x","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"` + id + `","type":"function","function":{"name":"` + name + `","arguments":` + string(b) + `}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`
-	}
-	replies := []string{
-		call("c1", "read_context", `{}`),
-		call("c2", "setup_say", `{"text":"I run on a Chat Completions endpoint, so there is no Claude Code to check."}`),
-		call("c3", "declare_outcome", `{"kind":"completed","summary":"said hello"}`),
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var body struct {
-			Model string `json:"model"`
-			Tools []struct {
-				Function struct {
-					Name string `json:"name"`
-				} `json:"function"`
-			} `json:"tools"`
-			Messages json.RawMessage `json:"messages"`
-		}
-		_ = json.Unmarshal(raw, &body)
-		req := request{auth: r.Header.Get("Authorization"), model: body.Model, messages: string(body.Messages)}
-		for _, tool := range body.Tools {
-			req.tools = append(req.tools, tool.Function.Name)
-		}
-		mu.Lock()
-		got = append(got, req)
-		reply := `{"error":{"message":"script exhausted"}}`
-		if len(replies) > 0 {
-			reply, replies = replies[0], replies[1:]
-		}
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, reply)
-	}))
-	t.Cleanup(srv.Close)
-
-	var scope map[string]any
-	if err := json.Unmarshal(setup.ChatScope("setup", setup.Endpoint{BaseURL: srv.URL + "/v1", Models: []string{"fake-a", "fake-b"}, Secret: "router"}), &scope); err != nil {
-		t.Fatal(err)
-	}
-	// The scope `init setup --base-url` writes, with the key in the
-	// environment rather than the store and no playbook text.
-	scope["secret_refs"] = map[string]any{"router": "env:SETUP_CHAT_KEY"}
-	binding := scope["bindings"].([]any)[0].(map[string]any)
-	binding["config"].(map[string]any)["playbook"] = "-"
-	file, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{}, "connections": []any{}, "scopes": []any{scope}})
-	d := extensiontest.Daemon(t, extensiontest.Package("."), extensiontest.Options{Config: file, Env: []string{"SETUP_CHAT_KEY=" + key}})
+	chat := newFakeChat(t,
+		chatCall("c1", "read_context", `{}`),
+		chatCall("c2", "setup_say", `{"text":"I run on a Chat Completions endpoint, so there is no Claude Code to check."}`),
+		chatCall("c3", "declare_outcome", `{"kind":"completed","summary":"said hello"}`),
+	)
+	d := chatDaemon(t, chat, key)
 	c := d.Client()
 	ctx := context.Background()
 
@@ -439,27 +390,196 @@ func TestDaemonChatSetupSession(t *testing.T) {
 		t.Fatalf("said: %+v", page.Items)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
+	got := chat.requests()
 	if len(got) != 3 {
 		t.Fatalf("requests: %d", len(got))
 	}
 	for i, r := range got {
-		if r.model != "fake-b" || r.auth != "Bearer "+key {
-			t.Errorf("request %d: model %q, auth %q", i, r.model, r.auth)
+		if r.Model != "fake-b" || r.Auth != "Bearer "+key {
+			t.Errorf("request %d: model %q, auth %q", i, r.Model, r.Auth)
 		}
-		if !slices.Contains(r.tools, "setup_ask") || slices.ContainsFunc(r.tools, func(n string) bool {
+		if !slices.Contains(r.Tools, "setup_ask") || slices.ContainsFunc(r.Tools, func(n string) bool {
 			return !strings.HasPrefix(n, "setup_") && !slices.Contains([]string{"read_context", "wait", "declare_outcome"}, n)
 		}) {
-			t.Errorf("request %d offered %v", i, r.tools)
+			t.Errorf("request %d offered %v", i, r.Tools)
 		}
 	}
-	if !strings.Contains(got[1].messages, `\"executor\":\"chat-completions\"`) {
-		t.Errorf("read_context didn't say the executor: %s", got[1].messages)
+	if !strings.Contains(got[1].Messages, `\"executor\":\"chat-completions\"`) {
+		t.Errorf("read_context didn't say the executor: %s", got[1].Messages)
 	}
 	if strings.Contains(d.Log(), key) {
 		t.Error("the key is in the daemon log")
 	}
+}
+
+// TestDaemonChatSetupAsk: a session on chat-completions asks a question,
+// parks until the operator answers, and resumes with the answer in its
+// conversation; it then asks for a secret, parks until the operator stores
+// it, and resumes knowing only the name, then finishes. The endpoint is
+// asked nothing while the session waits, and the secret's value is in no
+// Event, panel, request or daemon log.
+func TestDaemonChatSetupAsk(t *testing.T) {
+	const key, canary = "sk-setup-chat-4b71", "canary-chat-secret-e83c05"
+	chat := newFakeChat(t,
+		chatCall("c1", "setup_ask", `{"question":"Which repository?","choices":["octo/widgets","octo/gadgets"]}`),
+		chatCall("c2", "setup_ask_secret", `{"name":"github-token","why":"The GitHub connection needs a token."}`),
+		chatCall("c3", "declare_outcome", `{"kind":"completed","summary":"asked and was answered"}`),
+	)
+	d := chatDaemon(t, chat, key)
+	c := d.Client()
+	ctx := context.Background()
+
+	res, err := c.InvokeAction(ctx, client.ActionTarget{ScopeID: "setup"}, "setup", "start", "fake-a", "start")
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	session := client.ActionTarget{WorkID: res.Event.RoutedWorkID}
+	work := func() client.Work {
+		w, _ := c.Work(ctx, session.WorkID)
+		return w
+	}
+	offered := func() []string {
+		acts, _ := c.Actions(ctx, session)
+		var out []string
+		for _, a := range acts {
+			if a.Provider == "setup" {
+				out = append(out, a.ID)
+			}
+		}
+		return out
+	}
+	// The question parks the session: the executor ends its turn on
+	// setup.ask rather than asking the model on.
+	d.Until("the agent parked on its question", 30*time.Second, func() bool {
+		return work().State == "waiting" && slices.Contains(offered(), "answer")
+	})
+	if n := len(chat.requests()); n != 1 {
+		t.Fatalf("the endpoint was asked %d times before the answer", n)
+	}
+	if _, err = c.InvokeAction(ctx, session, "setup", "answer", "octo/gadgets", "answer"); err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+	// The negative control: a session that doesn't resume never asks the
+	// endpoint again, and one that resumed without the wake doesn't carry
+	// the answer.
+	d.Until("the agent asked for the secret", 30*time.Second, func() bool {
+		return work().State == "waiting" && slices.Contains(offered(), "secret")
+	})
+	got := chat.requests()
+	if len(got) != 2 || !strings.Contains(got[1].Messages, "octo/gadgets") {
+		t.Fatalf("the answer didn't reach the model: %d requests, %+v", len(got), got)
+	}
+	if _, err = c.InvokeAction(ctx, session, "setup", "secret", canary, "bad-secret"); err == nil || strings.Contains(err.Error(), canary) {
+		t.Fatalf("secret took the value as input: %v", err)
+	}
+	if _, err = c.SetSecret(ctx, "github-token", canary, "file"); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	if _, err = c.InvokeAction(ctx, session, "setup", "secret", "github-token", "stored"); err != nil {
+		t.Fatalf("secret: %v", err)
+	}
+	d.Until("the session finished", 30*time.Second, func() bool { return work().State == "completed" })
+
+	got = chat.requests()
+	if len(got) != 3 || !strings.Contains(got[2].Messages, "github-token") {
+		t.Fatalf("the stored secret's name didn't reach the model: %d requests, %+v", len(got), got)
+	}
+	for i, r := range got {
+		if r.Model != "fake-a" || r.Auth != "Bearer "+key {
+			t.Errorf("request %d: model %q, auth %q", i, r.Model, r.Auth)
+		}
+	}
+	page, err := c.Events(ctx, url.Values{"work_id": {session.WorkID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	panels, err := c.Panels(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]string{"events": mustJSONString(page.Items), "panels": mustJSONString(panels), "requests": mustJSONString(got), "log": d.Log()} {
+		if strings.Contains(s, canary) {
+			t.Errorf("the secret's value is in the %s", name)
+		}
+	}
+	if strings.Contains(d.Log(), key) {
+		t.Error("the endpoint's key is in the daemon log")
+	}
+}
+
+// chatRequest is what a fake Chat Completions endpoint was sent.
+type chatRequest struct {
+	Auth, Model string
+	Tools       []string
+	Messages    string
+}
+
+// fakeChat is an OpenAI-compatible Chat Completions endpoint that answers
+// each request with the next scripted reply and records what it was sent.
+type fakeChat struct {
+	*httptest.Server
+	mu      sync.Mutex
+	got     []chatRequest
+	replies []string
+}
+
+func newFakeChat(t *testing.T, replies ...string) *fakeChat {
+	f := &fakeChat{replies: replies}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			Model string `json:"model"`
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
+			Messages json.RawMessage `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		req := chatRequest{Auth: r.Header.Get("Authorization"), Model: body.Model, Messages: string(body.Messages)}
+		for _, tool := range body.Tools {
+			req.Tools = append(req.Tools, tool.Function.Name)
+		}
+		f.mu.Lock()
+		f.got = append(f.got, req)
+		reply := `{"error":{"message":"script exhausted"}}`
+		if len(f.replies) > 0 {
+			reply, f.replies = f.replies[0], f.replies[1:]
+		}
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, reply)
+	}))
+	t.Cleanup(f.Close)
+	return f
+}
+
+func (f *fakeChat) requests() []chatRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.got)
+}
+
+// chatCall is a Chat Completions reply that calls one tool.
+func chatCall(id, name, args string) string {
+	b, _ := json.Marshal(args)
+	return `{"model":"x","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"` + id + `","type":"function","function":{"name":"` + name + `","arguments":` + string(b) + `}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`
+}
+
+// chatDaemon runs the daemon on the scope `init setup --base-url` writes for
+// chat, with the key in the environment rather than the store and no
+// playbook text.
+func chatDaemon(t *testing.T, chat *fakeChat, key string) *extensiontest.Instance {
+	var scope map[string]any
+	if err := json.Unmarshal(setup.ChatScope("setup", setup.Endpoint{BaseURL: chat.URL + "/v1", Models: []string{"fake-a", "fake-b"}, Secret: "router"}), &scope); err != nil {
+		t.Fatal(err)
+	}
+	scope["secret_refs"] = map[string]any{"router": "env:SETUP_CHAT_KEY"}
+	binding := scope["bindings"].([]any)[0].(map[string]any)
+	binding["config"].(map[string]any)["playbook"] = "-"
+	file, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{}, "connections": []any{}, "scopes": []any{scope}})
+	return extensiontest.Daemon(t, extensiontest.Package("."), extensiontest.Options{Config: file, Env: []string{"SETUP_CHAT_KEY=" + key}})
 }
 
 // TestDaemonCredentialOnce: a session started with the stored model key

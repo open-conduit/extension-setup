@@ -2,7 +2,7 @@ module github.com/open-conduit/extension-setup
 
 go 1.24.2
 
-require github.com/open-conduit/open-conduit v1.14.1-0.20261130001745-2b76d07d599c
+require github.com/open-conduit/open-conduit v1.14.1-0.20261130005350-958f6f1ad823
 
 require (
 	cel.dev/expr v0.24.0 // indirect
