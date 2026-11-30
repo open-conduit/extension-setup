@@ -43,7 +43,7 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 			return extension.Skip("the start is unreadable"), nil
 		}
 		return extension.RouteDecision{Match: true, Kind: WorkKind, CreateID: WorkID(in.Scope.ID, id),
-			Context: payload(SchemaContext, s), Grants: s.Grants, Display: &domain.WorkDisplay{Title: "Setup session"},
+			Context: payload(SchemaContext, Session{Start: s, Executor: executorOf(in.Scope, in.Route.Binding)}), Grants: s.Grants, Display: &domain.WorkDisplay{Title: "Setup session"},
 			Reason: "the operator started a setup session"}, nil
 	}
 	if in.Work.Kind != WorkKind {
@@ -69,4 +69,14 @@ func (Route) Samples(_ context.Context, in extension.SampleInput) []extension.Ro
 	key := SessionKey(in.Scope.ID, "example")
 	return []extension.RouteSample{{ID: "session-started", Title: "The operator starts a setup session",
 		Event: domain.Event{Type: TypeStart, Source: extension.ActionSource, CorrelationKey: &key, Data: payload(SchemaStart, Start{})}}}
+}
+
+// executorOf is the executor of the scope's binding named name.
+func executorOf(scope domain.Scope, name string) string {
+	for _, b := range scope.Bindings {
+		if b.Name == name {
+			return b.Executor
+		}
+	}
+	return ""
 }

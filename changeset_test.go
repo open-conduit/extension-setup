@@ -26,6 +26,9 @@ func TestReferencesAndRedaction(t *testing.T) {
 		"a nested scope":        {"/scopes/-", `{"id":"web","secret_refs":{"token":"plain"}}`, false},
 		"a nested reference":    {"/scopes/-", `{"id":"web","secret_refs":{"token":"cmd:gh auth token"}}`, true},
 		"no secrets at all":     {"/scopes/web/name", `"Web"`, true},
+		"a key with no scheme":  {"/scopes/web/secret_refs/key", `"sk-ant-api03-abcdef"`, false},
+		"a value with a colon":  {"/scopes/web/secret_refs/key", `"admin:hunter2"`, false},
+		"a URL with a token":    {"/scopes/web/secret_refs/key", `"https://user:token@host/x"`, false},
 	} {
 		err := checkReferences(c.pointer, json.RawMessage(c.value))
 		var refusal *extension.OperationError

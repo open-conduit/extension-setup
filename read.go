@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 
@@ -112,11 +113,12 @@ func (t *Tools) read(ctx context.Context, a extension.Authority, in domain.Paylo
 		return domain.Payload{}, refuse("unavailable", "the configuration can't be read now")
 	}
 	var text []byte
+	var w domain.Work
 	var cs changeSet
 	var st map[string]string
 	if err = t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
-		w, err := t.session(tx, a)
-		if err != nil {
+		var err error
+		if w, err = t.session(tx, a); err != nil {
 			return err
 		}
 		if cs, err = t.changeSetFor(ctx, tx, w, base); err != nil {
@@ -156,6 +158,7 @@ func (t *Tools) read(ctx context.Context, a extension.Authority, in domain.Paylo
 	settings, _ := json.Marshal(doc["settings"])
 	out := map[string]any{"generation": cs.BaseGeneration, "outline": outline(doc), "settings": json.RawMessage(settings), "changes": changes,
 		"note": "this is the configuration with the approved changes; scopes and connections your changes touch are shown in full, reference text redacted"}
+	out["session"] = sessionInfo(doc, w)
 	if len(full) > 0 {
 		keys := make([]string, 0, len(full))
 		for k := range full {
@@ -172,4 +175,119 @@ func (t *Tools) read(ctx context.Context, a extension.Authority, in domain.Paylo
 		return domain.Payload{}, refuse("looks_like_secret", "the configuration holds text that looks like a secret; ask the operator to replace it with a reference")
 	}
 	return payload(SchemaTool, out), nil
+}
+
+// modelEnv are the variables through which Claude Code takes a model
+// credential.
+var modelEnv = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+
+// Credential is a model credential the session itself runs with: a secret
+// its scope gives a reference for, already stored, which the session
+// proposes for the work scope rather than asking the operator for it again.
+// Only the name is shown: reference text never reaches the extension.
+type Credential struct {
+	Secret string `json:"secret"`
+	// For is what takes it: a Claude Code variable (ANTHROPIC_API_KEY), or
+	// chat-completions for an endpoint's bearer token.
+	For     string `json:"for"`
+	BaseURL string `json:"base_url,omitempty"`
+}
+
+// sessionInfo is what setup.read says of the session itself: the executor
+// it runs on and the model credentials it runs with, from its scope's
+// setup binding in the config document doc (the operator's grants for the
+// session included). Reference text stays out.
+func sessionInfo(doc map[string]any, w domain.Work) map[string]any {
+	var s Session
+	if w.Context.Schema == SchemaContext {
+		_ = json.Unmarshal(w.Context.Data, &s)
+	}
+	out := map[string]any{"executor": s.Executor, "credentials": []Credential{}}
+	if s.Model != "" {
+		out["model"] = s.Model
+	}
+	var scope map[string]any
+	items, _ := doc["scopes"].([]any)
+	for _, it := range items {
+		if m, _ := it.(map[string]any); m != nil && m["id"] == string(w.ScopeID) {
+			scope = m
+		}
+	}
+	if scope == nil {
+		return out
+	}
+	maps := func(v any) []map[string]any {
+		var out []map[string]any
+		list, _ := v.([]any)
+		for _, it := range list {
+			if m, ok := it.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	strs := func(v any) []string {
+		var out []string
+		list, _ := v.([]any)
+		for _, it := range list {
+			if s, ok := it.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	name := ""
+	for _, r := range maps(scope["routes"]) {
+		if r["handler"] == Type {
+			name, _ = r["binding"].(string)
+			break
+		}
+	}
+	var b map[string]any
+	for _, m := range maps(scope["bindings"]) {
+		if m["name"] == name {
+			b = m
+		}
+	}
+	if b == nil {
+		return out
+	}
+	executor, _ := b["executor"].(string)
+	out["executor"] = executor
+	refs, _ := scope["secret_refs"].(map[string]any)
+	config, _ := b["config"].(map[string]any)
+	names := strs(b["secret_names"])
+	for _, g := range maps(b["grants"]) {
+		if gn, _ := g["name"].(string); slices.Contains(s.Grants, gn) {
+			names = append(names, strs(g["secret_names"])...)
+		}
+	}
+	var creds []Credential
+	add := func(c Credential) {
+		if _, ok := refs[c.Secret]; ok && slices.Contains(names, c.Secret) && !slices.ContainsFunc(creds, func(x Credential) bool { return x.Secret == c.Secret }) {
+			creds = append(creds, c)
+		}
+	}
+	switch executor {
+	case ChatCompletions:
+		if key, _ := config["api_key_secret"].(string); key != "" {
+			url, _ := config["base_url"].(string)
+			add(Credential{Secret: key, For: ChatCompletions, BaseURL: url})
+		}
+	case Executor:
+		env, _ := config["secret_env"].(map[string]any)
+		for _, n := range names {
+			v, _ := env[n].(string)
+			if v == "" {
+				v = strings.ToUpper(strings.ReplaceAll(n, "-", "_"))
+			}
+			if slices.Contains(modelEnv, v) {
+				add(Credential{Secret: n, For: v})
+			}
+		}
+	}
+	if len(creds) > 0 {
+		out["credentials"] = creds
+	}
+	return out
 }

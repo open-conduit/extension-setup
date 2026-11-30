@@ -21,14 +21,15 @@ func TestValidate(t *testing.T) {
 }
 
 func routeIn(e domain.Event, w *domain.Work) extension.RouteInput {
-	return extension.RouteInput{Event: domain.AcceptedEvent{Event: e}, Scope: domain.Scope{ID: "setup"}, Work: w}
+	return extension.RouteInput{Event: domain.AcceptedEvent{Event: e}, Work: w, Route: domain.Route{Name: Type, Handler: Type, Binding: "agent"},
+		Scope: domain.Scope{ID: "setup", Bindings: []domain.Binding{{Name: "agent", Executor: ChatCompletions}}}}
 }
 
 func TestRoute(t *testing.T) {
 	key := SessionKey("setup", "abc")
 	start := domain.Event{Type: TypeStart, Source: extension.ActionSource, CorrelationKey: &key, Data: payload(SchemaStart, Start{Model: "sonnet"})}
 	d, err := Route{}.Match(context.Background(), routeIn(start, nil))
-	if err != nil || !d.Match || d.Kind != WorkKind || d.CreateID != "setup/setup/abc" || d.Display == nil || d.Context.Schema != SchemaContext || string(d.Context.Data) != `{"model":"sonnet"}` || d.Grants != nil {
+	if err != nil || !d.Match || d.Kind != WorkKind || d.CreateID != "setup/setup/abc" || d.Display == nil || d.Context.Schema != SchemaContext || string(d.Context.Data) != `{"model":"sonnet","executor":"chat-completions"}` || d.Grants != nil {
 		t.Fatalf("start: %+v %v", d, err)
 	}
 	granted := start
@@ -165,9 +166,22 @@ func TestValidateBinding(t *testing.T) {
 	if err := ValidateBinding(ok); err != nil {
 		t.Fatalf("refused: %v", err)
 	}
+	// An executor that runs no process is judged by that, whatever its
+	// name: the agent reaches the world only through the toolbelt.
+	chat := extension.RouteBinding{Executor: ChatCompletions, Capabilities: domain.Capabilities{Toolbelt: "sdk", NoProcess: true}, Operations: ok.Operations,
+		Config: json.RawMessage(`{"base_url":"https://openrouter.ai/api/v1","model":"m","models":["m"],"api_key_secret":"model-api-key"}`)}
+	renamed := chat
+	renamed.Executor = "my-chat-loop"
+	for name, b := range map[string]extension.RouteBinding{"chat-completions": chat, "another no_process executor": renamed} {
+		if err := ValidateBinding(b); err != nil {
+			t.Errorf("%s: refused: %v", name, err)
+		}
+	}
 	for name, b := range map[string]extension.RouteBinding{
-		"a shell":              {Executor: "shell", Config: json.RawMessage(`{"command":"true"}`)},
-		"codex":                {Executor: "codex", Config: json.RawMessage(`{"builtin_tools":[],"sandbox":"read-only"}`)},
+		"a shell":              {Executor: "shell", Capabilities: domain.Capabilities{Toolbelt: "cli"}, Config: json.RawMessage(`{"command":"true"}`)},
+		"codex":                {Executor: "codex", Capabilities: domain.Capabilities{Toolbelt: "mcp", Sandbox: true}, Config: json.RawMessage(`{"builtin_tools":[],"sandbox":"read-only"}`)},
+		"unregistered":         {Executor: ChatCompletions, Config: chat.Config},
+		"no_process, more ops": {Executor: ChatCompletions, Capabilities: chat.Capabilities, Config: chat.Config, Operations: []string{"github.issue.comment"}},
 		"built-in tools unset": {Executor: Executor, Config: json.RawMessage(`{}`)},
 		"built-in tools on":    {Executor: Executor, Config: json.RawMessage(`{"builtin_tools":["Bash"]}`)},
 		"an unreadable config": {Executor: Executor, Config: json.RawMessage(`[]`)},
@@ -228,9 +242,76 @@ func TestInitSetup(t *testing.T) {
 	if r, err = (Setup{}).Setup(context.Background(), nil, []string{"--scope", "web-setup"}); err != nil || !strings.Contains(string(r.Scope), `"id":"web-setup"`) {
 		t.Fatalf("--scope: %s %v", r.Scope, err)
 	}
-	for _, args := range [][]string{{"--scope", "Bad ID"}, {"--scope"}, {"--force-ish"}} {
+	// On an OpenAI-compatible endpoint: a chat-completions binding whose
+	// models the start action offers, with a stored key it sends.
+	r, err = Setup{}.Setup(context.Background(), nil, []string{"--base-url", "https://openrouter.ai/api/v1", "--models", "anthropic/claude-sonnet-4, openai/gpt-5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chat struct {
+		Bindings []struct {
+			Executor    string
+			Operations  []string
+			SecretNames []string `json:"secret_names"`
+			Config      json.RawMessage
+			Grants      []any
+		}
+		SecretRefs map[string]string `json:"secret_refs"`
+	}
+	if err = json.Unmarshal(r.Scope, &chat); err != nil || len(chat.Bindings) != 1 {
+		t.Fatalf("chat scope: %s %v", r.Scope, err)
+	}
+	cb := chat.Bindings[0]
+	if cb.Executor != ChatCompletions || strings.Join(cb.SecretNames, ",") != ChatSecret || chat.SecretRefs[ChatSecret] != "stored:"+ChatSecret || len(cb.Grants) != 0 ||
+		string(cb.Config) != `{"api_key_secret":"model-api-key","args":"session","base_url":"https://openrouter.ai/api/v1","model":"anthropic/claude-sonnet-4","models":["anthropic/claude-sonnet-4","openai/gpt-5"],"playbook":"setup"}` {
+		t.Fatalf("chat binding: %s", r.Scope)
+	}
+	if !strings.Contains(strings.Join(r.Summary, " "), "Secrets page") {
+		t.Errorf("the summary doesn't say to store the key: %q", r.Summary)
+	}
+	if err = ValidateBinding(extension.RouteBinding{Executor: cb.Executor, Capabilities: domain.Capabilities{NoProcess: true}, Operations: cb.Operations, Config: cb.Config}); err != nil {
+		t.Fatalf("the chat scope's own binding is refused: %v", err)
+	}
+	if got := Models(scopeOf(t, r.Scope)); strings.Join(got, ",") != "anthropic/claude-sonnet-4,openai/gpt-5" {
+		t.Errorf("the start action offers %v", got)
+	}
+	r, err = Setup{}.Setup(context.Background(), nil, []string{"--base-url", "http://localhost:4000/v1", "--models", "llama", "--no-api-key"})
+	if err != nil || strings.Contains(string(r.Scope), "api_key_secret") || !strings.Contains(string(r.Scope), `"secret_refs":{}`) {
+		t.Fatalf("--no-api-key: %s %v", r.Scope, err)
+	}
+	if r, err = (Setup{}).Setup(context.Background(), nil, []string{"--base-url", "https://x.example/v1", "--models", "m", "--api-key-secret", "router-key"}); err != nil || !strings.Contains(string(r.Scope), `"router-key":"stored:router-key"`) {
+		t.Fatalf("--api-key-secret: %s %v", r.Scope, err)
+	}
+	for _, args := range [][]string{{"--scope", "Bad ID"}, {"--scope"}, {"--force-ish"},
+		{"--models", "m"}, {"--base-url", "https://x.example/v1"}, {"--base-url", "ftp://x.example", "--models", "m"},
+		{"--base-url", "https://u:p@x.example/v1", "--models", "m"}, {"--base-url", "https://x.example/v1", "--models", "m", "--api-key-secret", "Bad"},
+		{"--base-url", "https://x.example/v1", "--models", "m", "--api-key-secret", "k", "--no-api-key"}, {"--base-url", "https://x.example/v1", "--models", "a b"}} {
 		if _, err = (Setup{}).Setup(context.Background(), nil, args); !errors.Is(err, extension.ErrSetupUsage) {
 			t.Errorf("%q: %v", args, err)
 		}
 	}
+}
+
+// scopeOf is the domain scope of a config scope's bindings and routes, as
+// the host hands it to the extension.
+func scopeOf(t *testing.T, raw json.RawMessage) domain.Scope {
+	t.Helper()
+	var c struct {
+		Bindings []struct {
+			Name, Executor string
+			Config         json.RawMessage
+		}
+		Routes []struct{ Name, Handler, Binding string }
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	var s domain.Scope
+	for _, b := range c.Bindings {
+		s.Bindings = append(s.Bindings, domain.Binding{Name: b.Name, Executor: b.Executor, Config: domain.Payload{Data: b.Config}})
+	}
+	for _, r := range c.Routes {
+		s.Routes = append(s.Routes, domain.Route{Name: r.Name, Handler: r.Handler, Binding: r.Binding})
+	}
+	return s
 }
