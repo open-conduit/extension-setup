@@ -571,15 +571,48 @@ func chatCall(id, name, args string) string {
 // chat, with the key in the environment rather than the store and no
 // playbook text.
 func chatDaemon(t *testing.T, chat *fakeChat, key string) *extensiontest.Instance {
+	return chatScopeDaemon(t, setup.Endpoint{BaseURL: chat.URL + "/v1", Models: []string{"fake-a", "fake-b"}, Secret: "router"},
+		map[string]any{"router": "env:SETUP_CHAT_KEY"}, "SETUP_CHAT_KEY="+key)
+}
+
+// chatScopeDaemon runs the daemon on the scope `init setup --base-url`
+// writes for e, with no playbook text; refs, when given, replace its
+// secret_refs.
+func chatScopeDaemon(t *testing.T, e setup.Endpoint, refs map[string]any, env ...string) *extensiontest.Instance {
 	var scope map[string]any
-	if err := json.Unmarshal(setup.ChatScope("setup", setup.Endpoint{BaseURL: chat.URL + "/v1", Models: []string{"fake-a", "fake-b"}, Secret: "router"}), &scope); err != nil {
+	if err := json.Unmarshal(setup.ChatScope("setup", e), &scope); err != nil {
 		t.Fatal(err)
 	}
-	scope["secret_refs"] = map[string]any{"router": "env:SETUP_CHAT_KEY"}
+	if refs != nil {
+		scope["secret_refs"] = refs
+	}
 	binding := scope["bindings"].([]any)[0].(map[string]any)
 	binding["config"].(map[string]any)["playbook"] = "-"
 	file, _ := json.Marshal(map[string]any{"version": 1, "settings": map[string]any{}, "connections": []any{}, "scopes": []any{scope}})
-	return extensiontest.Daemon(t, extensiontest.Package("."), extensiontest.Options{Config: file, Env: []string{"SETUP_CHAT_KEY=" + key}})
+	return extensiontest.Daemon(t, extensiontest.Package("."), extensiontest.Options{Config: file, Env: env})
+}
+
+// toolResult is the content of the tool message answering call id in a
+// Chat Completions request's messages.
+func toolResult(t *testing.T, messages, id string) string {
+	var list []struct {
+		Role       string `json:"role"`
+		ToolCallID string `json:"tool_call_id"`
+		Content    any    `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(messages), &list); err != nil {
+		t.Fatalf("messages: %v", err)
+	}
+	for _, m := range list {
+		if m.Role == "tool" && m.ToolCallID == id {
+			if s, ok := m.Content.(string); ok {
+				return s
+			}
+			return mustJSONString(m.Content)
+		}
+	}
+	t.Fatalf("no result for %s in %s", id, messages)
+	return ""
 }
 
 // TestDaemonCredentialOnce: a session started with the stored model key
@@ -657,6 +690,95 @@ func TestDaemonCredentialOnce(t *testing.T) {
 		if all := mustJSONString(page.Items); strings.Contains(all, "stored:") || strings.Contains(all, "setup.question") {
 			t.Fatalf("%s: an Event carries the reference, or the session asked: %s", input, all)
 		}
+	}
+}
+
+// TestDaemonChatCredentialOnce: a session on a chat-completions binding
+// whose key the operator stored once learns from setup.read which secret
+// that key is, what takes it and the endpoint's base URL, never the
+// reference, and proposes that secret for the work scope without asking for
+// it again. The negative control: a binding that takes no key lists no
+// credential.
+func TestDaemonChatCredentialOnce(t *testing.T) {
+	const key = "sk-chat-once-71c4"
+	for _, secret := range []string{"router", ""} {
+		t.Run("secret="+secret, func(t *testing.T) {
+			name := secret
+			if name == "" {
+				name = "unused"
+			}
+			chat := newFakeChat(t,
+				chatCall("r1", "setup_read", `{}`),
+				chatCall("p1", "setup_propose", mustJSONString(map[string]any{"op": "add", "pointer": "/scopes/-",
+					"value": map[string]any{"id": "work", "name": "Work", "secret_refs": map[string]any{name: "stored:" + name}},
+					"why":   "the project's agent uses the endpoint key you stored for this session"})),
+				chatCall("c1", "declare_outcome", `{"kind":"completed","summary":"proposed the stored key"}`),
+			)
+			e := setup.Endpoint{BaseURL: chat.URL + "/v1", Models: []string{"fake-a"}, Secret: secret}
+			d := chatScopeDaemon(t, e, nil)
+			c := d.Client()
+			ctx := context.Background()
+			if _, err := c.SetSecret(ctx, name, key, "file"); err != nil {
+				t.Fatalf("store: %v", err)
+			}
+			res, err := c.InvokeAction(ctx, client.ActionTarget{ScopeID: "setup"}, "setup", "start", "fake-a", "start")
+			if err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			id := res.Event.RoutedWorkID
+			d.Until("the session finished", 30*time.Second, func() bool {
+				w, _ := c.Work(ctx, id)
+				return w.State == "completed"
+			})
+			got := chat.requests()
+			if len(got) != 3 {
+				t.Fatalf("requests: %d", len(got))
+			}
+			wantAuth := ""
+			if secret != "" {
+				wantAuth = "Bearer " + key
+			}
+			for i, r := range got {
+				if r.Auth != wantAuth {
+					t.Errorf("request %d: auth %q", i, r.Auth)
+				}
+			}
+			text := toolResult(t, got[1].Messages, "r1")
+			// The executor hands the agent the operation's data itself.
+			var read struct {
+				Session struct {
+					Executor    string
+					Credentials []setup.Credential
+				}
+			}
+			want := []setup.Credential{}
+			if secret != "" {
+				want = []setup.Credential{{Secret: secret, For: setup.ChatCompletions, BaseURL: chat.URL + "/v1"}}
+			}
+			if err := json.Unmarshal([]byte(text), &read); err != nil || read.Session.Executor != setup.ChatCompletions || mustJSONString(read.Session.Credentials) != mustJSONString(want) {
+				t.Fatalf("setup.read's session: %s %v", text, err)
+			}
+			if strings.Contains(text, "stored:") || strings.Contains(text, key) {
+				t.Fatalf("setup.read carries the reference or the key: %s", text)
+			}
+			if secret == "" {
+				return
+			}
+			if p := toolResult(t, got[2].Messages, "p1"); strings.Contains(strings.ToLower(p), "error") {
+				t.Fatalf("propose: %s", p)
+			}
+			review, err := c.WorkConfigCandidate(ctx, id)
+			if err != nil || len(review.Changes) != 1 || review.Changes[0].State != "proposed" {
+				t.Fatalf("the proposed change: %s %v", mustJSONString(review), err)
+			}
+			page, _ := c.Events(ctx, url.Values{"work_id": {id}})
+			if all := mustJSONString(page.Items); strings.Contains(all, "stored:") || strings.Contains(all, "setup.question") || strings.Contains(all, key) {
+				t.Fatalf("an Event carries the reference or the key, or the session asked: %s", all)
+			}
+			if strings.Contains(d.Log(), key) {
+				t.Error("the key is in the daemon log")
+			}
+		})
 	}
 }
 
