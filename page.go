@@ -25,6 +25,9 @@ const PageID = "setup"
 const (
 	PanelConversation = "conversation"
 	PanelSession      = "session"
+	// PanelSecrets is on the scope while a session can't start for want of
+	// a secret.
+	PanelSecrets = "secrets"
 )
 
 // Pages declares the Setup page.
@@ -44,7 +47,10 @@ func (*Extension) Pages() []extension.Page {
 // Panels shows a session: the conversation, and what the operator turned
 // on for it.
 func (a Actions) Panels(ctx context.Context, t extension.ActionTarget) ([]extension.Panel, error) {
-	if t.Work == nil || t.Work.Kind != WorkKind {
+	if t.Work == nil {
+		return a.scopePanels(ctx, t.Scope)
+	}
+	if t.Work.Kind != WorkKind {
 		return nil, nil
 	}
 	w := *t.Work
@@ -79,6 +85,24 @@ func (a Actions) Panels(ctx context.Context, t extension.ActionTarget) ([]extens
 		session.Sections[0].Fields = append([]extension.PanelField{{Name: "Model", Value: cut(s.Model)}}, session.Sections[0].Fields...)
 	}
 	return []extension.Panel{convo, session}, nil
+}
+
+// scopePanels say, on a scope with no open session, which secrets to store
+// before one can start, when any are missing.
+func (a Actions) scopePanels(ctx context.Context, scope domain.Scope) ([]extension.Panel, error) {
+	var open bool
+	if err := a.transact(ctx, func(tx storage.Tx) error {
+		var e error
+		open, e = openSession(tx, scope.ID)
+		return e
+	}); err != nil || open {
+		return nil, err
+	}
+	m := a.missing(ctx, scope, nil)
+	if len(m) == 0 {
+		return nil, nil
+	}
+	return []extension.Panel{{ID: PanelSecrets, Title: "Before a setup session", Sections: []extension.PanelSection{{Text: clipText(storeFirst(m))}}}}, nil
 }
 
 // grantLabels are the grants turned on, by label where the binding still

@@ -315,3 +315,21 @@ func scopeOf(t *testing.T, raw json.RawMessage) domain.Scope {
 	}
 	return s
 }
+
+// The note names each secret to store and where, and any failure other than
+// the secret not being stored.
+func TestStoreFirst(t *testing.T) {
+	for _, c := range []struct {
+		missing []extension.UnresolvedSecret
+		want    string
+	}{
+		{[]extension.UnresolvedSecret{{Name: "openrouter", Code: "stored_missing"}},
+			"Store `openrouter` on the Secrets page first: a setup session's model can't answer without it."},
+		{[]extension.UnresolvedSecret{{Name: "a", Code: "unknown_secret"}, {Name: "b", Code: "env_missing"}, {Name: "c"}},
+			"Store `a`, `b` (env_missing) and `c` on the Secrets page first: a setup session's model can't answer without them."},
+	} {
+		if got := storeFirst(c.missing); got != c.want {
+			t.Errorf("storeFirst(%+v) = %q", c.missing, got)
+		}
+	}
+}

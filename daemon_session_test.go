@@ -792,3 +792,45 @@ func isStatus(err error, status int) bool {
 	var api *client.Error
 	return errors.As(err, &api) && api.Status == status
 }
+
+// TestDaemonStartNeedsTheModelKey: while the key a chat-completions setup
+// binding sends isn't stored, the scope offers no start, says on a panel
+// which secret to store and where, and refuses a start invoked anyway; once
+// the operator stores it, start is offered and the note is gone. A scope
+// with no reference for the key names it the same way.
+func TestDaemonStartNeedsTheModelKey(t *testing.T) {
+	ctx := context.Background()
+	scope := client.ActionTarget{ScopeID: "setup"}
+	held := func(t *testing.T, c *client.Client) {
+		t.Helper()
+		acts, err := c.Actions(ctx, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range acts {
+			if a.Provider == "setup" {
+				t.Errorf("offered %s without the key", a.ID)
+			}
+		}
+		panels, err := c.Panels(ctx, scope)
+		if err != nil || !strings.Contains(mustJSONString(panels), "Store `router` on the Secrets page first") {
+			t.Errorf("the scope's panels: %s %v", mustJSONString(panels), err)
+		}
+		if _, err := c.InvokeAction(ctx, scope, "setup", "start", "fake-a", "start-anyway"); err == nil || !strings.Contains(err.Error(), "missing_secret") || !strings.Contains(err.Error(), "`router`") {
+			t.Errorf("start without the key: %v", err)
+		}
+	}
+	e := setup.Endpoint{BaseURL: "http://127.0.0.1:1/v1", Models: []string{"fake-a"}, Secret: "router"}
+	c := chatScopeDaemon(t, e, nil).Client()
+	held(t, c)
+	if _, err := c.SetSecret(ctx, "router", "sk-start-needs-4b1e", "file"); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	acts, err := c.Actions(ctx, scope)
+	if err != nil || !slices.ContainsFunc(acts, func(a client.Action) bool { return a.Provider == "setup" && a.ID == "start" }) {
+		t.Fatalf("start once the key is stored: %+v %v", acts, err)
+	}
+	if panels, err := c.Panels(ctx, scope); err != nil || strings.Contains(mustJSONString(panels), "Secrets page") {
+		t.Fatalf("the note once the key is stored: %s %v", mustJSONString(panels), err)
+	}
+}

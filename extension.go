@@ -121,7 +121,16 @@ func (x *Extension) actions(scope domain.ID) (Actions, bool) {
 	if !x.enabled(scope) {
 		return Actions{}, false
 	}
-	return Actions{Store: x.store, Now: x.now, Config: x.config}, true
+	return Actions{Store: x.store, Now: x.now, Config: x.config, Unresolved: x.unresolved}, true
+}
+
+// unresolved asks the host which secrets a binding's runs would lack.
+func (x *Extension) unresolved(ctx context.Context, scope domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error) {
+	h := x.host.Load()
+	if h == nil {
+		return nil, errNoHost
+	}
+	return h.UnresolvedBindingSecrets(ctx, scope, binding, grants...)
 }
 
 // validate checks the extension's and route's config, and the binding a

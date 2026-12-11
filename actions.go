@@ -28,7 +28,8 @@ const (
 )
 
 // Actions is a `setup` entry's extension.ActionProvider. On the scope it
-// offers "start" while the scope has no open session. On an open session's
+// offers "start" while the scope has no open session and the secrets a
+// session needs are stored (a panel names any that aren't). On an open session's
 // Work it offers "message", and "answer" while the session waits on its
 // question. Once the agent proposes changes it also offers approve and
 // reject for each, Approve all and validate (decide.go). Ending a session
@@ -38,6 +39,11 @@ type Actions struct {
 	Now   func() time.Time
 	// Config validates the change set's candidate.
 	Config inproc.ConfigHost
+	// Unresolved reports which secrets the scope's setup binding gives its
+	// runs, with the named grants on, that don't resolve now
+	// (inproc.Host.UnresolvedBindingSecrets). Nil, or a host that can't
+	// answer, doesn't hold a session back.
+	Unresolved func(ctx context.Context, scope domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error)
 }
 
 var (
@@ -71,6 +77,41 @@ func binding(scope domain.Scope) (domain.Binding, bool) {
 		return domain.Binding{}, false
 	}
 	return domain.Binding{}, false
+}
+
+// missing are the secrets a session with these grants would need that the
+// scope doesn't hold yet. Without a setup binding, or when the host can't
+// say, it is none: the session starts and its turns say what failed.
+func (a Actions) missing(ctx context.Context, scope domain.Scope, grants []string) []extension.UnresolvedSecret {
+	b, ok := binding(scope)
+	if !ok || a.Unresolved == nil {
+		return nil
+	}
+	out, err := a.Unresolved(ctx, scope.ID, b.Name, grants)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// storeFirst tells the operator what to store before a session can run:
+// each missing secret by name, and where to store it.
+func storeFirst(missing []extension.UnresolvedSecret) string {
+	names := make([]string, 0, len(missing))
+	for _, m := range missing {
+		n := "`" + m.Name + "`"
+		// Not stored, or no reference to it: storing it is the fix. Any
+		// other failure is named, for the operator to look into.
+		if m.Code != "" && m.Code != "unknown_secret" && m.Code != "stored_missing" {
+			n += " (" + m.Code + ")"
+		}
+		names = append(names, n)
+	}
+	list, pronoun := names[0], "it"
+	if len(names) > 1 {
+		list, pronoun = strings.Join(names[:len(names)-1], ", ")+" and "+names[len(names)-1], "them"
+	}
+	return "Store " + list + " on the Secrets page first: a setup session's model can't answer without " + pronoun + "."
 }
 
 // Models are the models the scope's setup binding lets a session choose:
@@ -258,6 +299,11 @@ func (a Actions) Actions(ctx context.Context, t extension.ActionTarget) ([]exten
 		out = append(out, extension.Action{ID: ActionAnswer, Label: "Answer the agent's question", Prompt: prompt, Choices: q.Choices})
 		return nil
 	})
+	// A session that can't reach its model only fails turn after turn, so
+	// start isn't offered until the secrets it needs are stored.
+	if err == nil && t.Work == nil && len(out) > 0 && len(a.missing(ctx, t.Scope, nil)) > 0 {
+		out = nil
+	}
 	return out, err
 }
 
@@ -301,6 +347,9 @@ func (a Actions) start(ctx context.Context, c extension.ActionCall) (extension.A
 	s, err := parseStart(c.Input, Models(c.Target.Scope), Grants(c.Target.Scope))
 	if err != nil {
 		return extension.ActionPlan{}, err
+	}
+	if m := a.missing(ctx, c.Target.Scope, s.Grants); len(m) > 0 {
+		return refuseAction("missing_secret", storeFirst(m))
 	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
