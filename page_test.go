@@ -37,6 +37,10 @@ func TestConversation(t *testing.T) {
 		ev(10, TypeApplied, SchemaApplied, Applied{Generation: "2", Changes: []string{"c1", "c2"}}),
 		ev(11, TypeStart, SchemaStart, Start{Model: "sonnet"}),
 		ev(12, TypeMessage, SchemaMessage, Message{Role: RoleAgent}),
+		ev(13, TypeChecks, SchemaChecks, Checks{Source: RoleAgent, Diagnostics: []inproc.ConfigDiagnostic{
+			{Path: "/secrets/github", Code: "policy_denied", Message: "the daemon's policy does not allow the secret scheme keyring; use one of: aws-sm"},
+			{Code: "invalid", Message: "no scopes"},
+		}}),
 	})
 	want := []struct{ from, label, text string }{
 		{extension.MessageAgent, "Assistant", "Claude Code is **signed in**."},
@@ -49,6 +53,9 @@ func TestConversation(t *testing.T) {
 		{extension.MessageNote, "Change set", "The assistant withdrew c3"},
 		{extension.MessageNote, "Change set", "You validated the approved changes: 2 changes, valid"},
 		{extension.MessageNote, "Change set", "Applied c1, c2 as generation 2"},
+		{extension.MessageNote, "Change set", "The assistant validated the approved changes: 2 problems\n" +
+			"- /secrets/github: policy_denied: the daemon's policy does not allow the secret scheme keyring; use one of: aws-sm\n" +
+			"- invalid: no scopes"},
 	}
 	if len(msgs) != len(want) {
 		t.Fatalf("messages: %+v", msgs)

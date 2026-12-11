@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -234,7 +235,11 @@ func note(e domain.Event) (string, bool) {
 		if c.Valid {
 			return fmt.Sprintf("%s validated the approved changes: %s, valid", who, plural(c.Approved, "change")), true
 		}
-		return fmt.Sprintf("%s validated the approved changes: %s", who, plural(len(c.Diagnostics), "problem")), true
+		line := fmt.Sprintf("%s validated the approved changes: %s", who, plural(len(c.Diagnostics), "problem"))
+		for _, d := range c.Diagnostics {
+			line += "\n- " + diagnostic(d)
+		}
+		return line, true
 	case TypeProbe:
 		var p ProbeEvent
 		if json.Unmarshal(e.Data.Data, &p) != nil || p.Probe == "" {
@@ -263,6 +268,17 @@ func note(e domain.Event) (string, bool) {
 		return "Applied " + strings.Join(a.Changes, ", ") + " as generation " + a.Generation, true
 	}
 	return "", false
+}
+
+// diagnostic is one problem the configuration's validation found: where,
+// which rule and what it says, so the operator sees which rule broke
+// without the agent repeating it.
+func diagnostic(d inproc.ConfigDiagnostic) string {
+	out := d.Code + ": " + d.Message
+	if d.Path != "" {
+		out = d.Path + ": " + out
+	}
+	return out
 }
 
 // plural is n and the noun, plural unless n is 1.

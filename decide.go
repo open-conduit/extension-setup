@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -135,7 +134,14 @@ func (a Actions) validate(ctx context.Context, w domain.Work) (extension.ActionP
 	key, _ := sessionKey(w)
 	message := "the approved changes are valid"
 	if !checks.Valid {
-		message = strconv.Itoa(len(checks.Diagnostics)) + " problems in the approved changes"
+		message = plural(len(checks.Diagnostics), "problem") + " in the approved changes"
+		for i, d := range checks.Diagnostics {
+			sep := "; "
+			if i == 0 {
+				sep = ": "
+			}
+			message += sep + diagnostic(d)
+		}
 	}
 	return extension.ActionPlan{Event: domain.Event{Type: TypeChecks, CorrelationKey: &key, Data: payload(SchemaChecks, checks)}, Message: message}, nil
 }
