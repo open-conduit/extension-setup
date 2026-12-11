@@ -66,7 +66,7 @@ func Manifest() protocol.Manifest {
 		case op.Emit != nil:
 			kind = protocol.OperationEmit
 		}
-		p.Operations = append(p.Operations, protocol.OperationDecl{Name: op.Name, Kind: kind, Commit: kind == protocol.OperationEmit, Guidance: op.Guidance})
+		p.Operations = append(p.Operations, protocol.OperationDecl{Name: op.Name, Kind: kind, Commit: kind == protocol.OperationEmit, Summary: op.Summary, Input: op.Input, Guidance: op.Guidance})
 	}
 	return protocol.Manifest{Protocol: []int{protocol.Version}, Name: Type, Version: Version,
 		Summary:     "The web setup assistant: a Claude Code session that looks at this machine and proposes config for the operator to approve and apply.",

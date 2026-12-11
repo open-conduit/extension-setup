@@ -511,7 +511,9 @@ func TestDaemonChatSetupAsk(t *testing.T) {
 type chatRequest struct {
 	Auth, Model string
 	Tools       []string
-	Messages    string
+	// Functions are the tools' function definitions, by name.
+	Functions map[string]json.RawMessage
+	Messages  string
 }
 
 // fakeChat is an OpenAI-compatible Chat Completions endpoint that answers
@@ -530,16 +532,19 @@ func newFakeChat(t *testing.T, replies ...string) *fakeChat {
 		var body struct {
 			Model string `json:"model"`
 			Tools []struct {
-				Function struct {
-					Name string `json:"name"`
-				} `json:"function"`
+				Function json.RawMessage `json:"function"`
 			} `json:"tools"`
 			Messages json.RawMessage `json:"messages"`
 		}
 		_ = json.Unmarshal(raw, &body)
-		req := chatRequest{Auth: r.Header.Get("Authorization"), Model: body.Model, Messages: string(body.Messages)}
+		req := chatRequest{Auth: r.Header.Get("Authorization"), Model: body.Model, Messages: string(body.Messages), Functions: map[string]json.RawMessage{}}
 		for _, tool := range body.Tools {
-			req.Tools = append(req.Tools, tool.Function.Name)
+			var fn struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(tool.Function, &fn)
+			req.Tools = append(req.Tools, fn.Name)
+			req.Functions[fn.Name] = tool.Function
 		}
 		f.mu.Lock()
 		f.got = append(f.got, req)

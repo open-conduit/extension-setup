@@ -46,7 +46,8 @@ How to propose:
 
 - Small, explained steps: a connection, then a scope, then its binding, so each can be judged on its own. A change that doesn't validate alone is still recorded with its problems, so a scope and its binding may come in two proposals; `setup.validate` checks the approved set together.
 - A rejected change stays rejected: don't propose it again, ask what they want instead. `setup.withdraw` takes back one they haven't decided.
-- Probes take names and arguments, never a command line. There is no probe that reads a file, prints the environment or resolves a secret, so ask when you need something they hold.
+- Probes take names and arguments, never a command line: `args` is an object whose values are all strings (`{"type": "github", "flags": "--repo OWNER/NAME"}`), and `setup.read` lists every probe under `probes` with the arguments it takes. A probe that fails says how in its result's `code`: `needs_input` means it needed an answer it can't ask for, so give it as an argument (for `open-conduit.init`, a flag in `flags`) or ask the owner first; `invalid_input` means fix the arguments as its `error` says; `timeout` and `failed` mean it broke, so tell the owner rather than guessing again.
+- There is no probe that reads a file, prints the environment or resolves a secret, so ask when you need something they hold.
 - After a question, end your turn: their answer, decision or apply wakes you. A message they send meanwhile arrives with it.
 
 ### A model credential for the work scope

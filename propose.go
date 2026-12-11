@@ -24,13 +24,6 @@ func (t *Tools) accept(tx storage.Tx, a extension.Authority, typ, schema, id str
 		DeliveryID: strings.TrimPrefix(typ, Type+".") + "/" + id, OccurredAt: now, ReceivedAt: now, WorkID: a.WorkID, Data: payload(schema, data)})
 }
 
-type proposeInput struct {
-	Op      string          `json:"op"`
-	Pointer string          `json:"pointer"`
-	Value   json.RawMessage `json:"value,omitempty"`
-	Why     string          `json:"why"`
-}
-
 func parsePropose(data []byte) (proposeInput, error) {
 	var in proposeInput
 	if err := decode(data, &in, "{op, pointer, value?, why}"); err != nil {
@@ -163,10 +156,7 @@ func (t *Tools) propose(ctx context.Context, a extension.Authority, in domain.Pa
 
 // withdraw takes back a change the operator hasn't decided.
 func (t *Tools) withdraw(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
-	var input struct {
-		Change string `json:"change"`
-		Reason string `json:"reason,omitempty"`
-	}
+	var input withdrawInput
 	if err := decode(in.Data, &input, "{change, reason?}"); err != nil {
 		return domain.Payload{}, err
 	}
@@ -266,11 +256,8 @@ func check(ctx context.Context, store storage.Store, host inproc.ConfigHost, now
 
 // validate validates the candidate and records the result on the session.
 func (t *Tools) validate(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
-	var input struct{}
-	if len(in.Data) > 0 {
-		if err := decode(in.Data, &input, "{}"); err != nil {
-			return domain.Payload{}, err
-		}
+	if err := noArguments(OpValidate, in.Data); err != nil {
+		return domain.Payload{}, err
 	}
 	var w domain.Work
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
