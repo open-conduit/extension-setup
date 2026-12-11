@@ -99,6 +99,14 @@ func (c configHost) Trace(ctx context.Context, handle, scope, sample string) (in
 	return out, nil
 }
 
+// probeRunResult is probe.run's result with the code a host gives a
+// failure (invalid_input, needs_input, timeout or failed). A host that
+// gives none means failed.
+type probeRunResult struct {
+	protocol.ProbeRunResult
+	Code string `json:"code,omitempty"`
+}
+
 // probeListTimeout bounds asking the host for its probes.
 const probeListTimeout = 5 * time.Second
 
@@ -123,12 +131,12 @@ func hostProbes(host func() *sdk.Host) func(context.Context, domain.ID) map[stri
 			name := info.Name
 			p := extension.SetupProbe{Name: name, Summary: info.Summary,
 				Run: func(ctx context.Context, args map[string]string) (extension.ProbeResult, error) {
-					r, err := h.ProbeIn(ctx, scope, name, args)
-					if err != nil {
+					var r probeRunResult
+					if err := h.Call(ctx, "probe.run", protocol.ProbeRunParams{Name: name, Args: args, ScopeID: string(scope)}, &r); err != nil {
 						return extension.ProbeResult{}, err
 					}
 					if r.Error != "" {
-						return extension.ProbeResult{Command: r.Command}, errors.New(r.Error)
+						return extension.ProbeResult{Command: r.Command}, &probeFailure{code: r.Code, reason: r.Error}
 					}
 					var output any
 					if len(r.Output) > 0 {

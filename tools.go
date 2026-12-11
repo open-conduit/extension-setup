@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -82,12 +81,16 @@ func NewTools(o Options) (*Tools, error) {
 }
 
 // Registration is the toolbelt registration.
+// Each operation declares its summary and input schema (opDocs).
 func (t *Tools) Registration() extension.Registration {
-	return extension.Registration{Version: extension.ContractVersion, Name: Type, EventTypes: []string{TypeMessage},
-		Operations: []extension.Operation{{Name: OpSay, Emit: t.say}, {Name: OpAsk, Wait: t.ask}, {Name: OpAskSecret, Wait: t.askSecret},
-			{Name: OpProbe, Handler: t.probe}, {Name: OpRead, Handler: t.read},
-			{Name: OpPropose, Handler: t.propose}, {Name: OpWithdraw, Handler: t.withdraw}, {Name: OpValidate, Handler: t.validate},
-			{Name: OpTrace, Handler: t.trace}}}
+	ops := []extension.Operation{{Name: OpSay, Emit: t.say}, {Name: OpAsk, Wait: t.ask}, {Name: OpAskSecret, Wait: t.askSecret},
+		{Name: OpProbe, Handler: t.probe}, {Name: OpRead, Handler: t.read},
+		{Name: OpPropose, Handler: t.propose}, {Name: OpWithdraw, Handler: t.withdraw}, {Name: OpValidate, Handler: t.validate},
+		{Name: OpTrace, Handler: t.trace}}
+	for i := range ops {
+		ops[i].Summary, ops[i].Input = opDocs[ops[i].Name].summary, opDocs[ops[i].Name].input
+	}
+	return extension.Registration{Version: extension.ContractVersion, Name: Type, EventTypes: []string{TypeMessage}, Operations: ops}
 }
 
 func refuse(code, format string, args ...any) error {
@@ -105,15 +108,6 @@ func (t *Tools) session(tx storage.Tx, a extension.Authority) (domain.Work, erro
 		return w, refuse("not_a_session", "the setup operations work only in a setup session")
 	}
 	return w, nil
-}
-
-func decode(data []byte, out any, shape string) error {
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if d.Decode(out) != nil {
-		return refuse("invalid_input", "give %s", shape)
-	}
-	return nil
 }
 
 func text(s string, limit int, name string) (string, error) {
@@ -143,9 +137,7 @@ func requestID(ctx context.Context, a extension.Authority) string {
 // say emits the agent's message on its own Work. It carries no key, so it
 // is shown on the session and never routes back to it.
 func (t *Tools) say(ctx context.Context, a extension.Authority, in domain.Payload) (extension.EmitPlan, error) {
-	var input struct {
-		Text string `json:"text"`
-	}
+	var input sayInput
 	if err := decode(in.Data, &input, "{text}"); err != nil {
 		return extension.EmitPlan{}, err
 	}
@@ -168,12 +160,6 @@ func (t *Tools) say(ctx context.Context, a extension.Authority, in domain.Payloa
 			return extension.EmitCommit{Output: payload(SchemaTool, map[string]any{"said": true})}, nil
 		},
 	}, nil
-}
-
-type askInput struct {
-	Question string   `json:"question"`
-	Choices  []string `json:"choices,omitempty"`
-	Context  string   `json:"context,omitempty"`
 }
 
 func parseAsk(data []byte) (askInput, error) {
@@ -230,10 +216,7 @@ var secretName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 // operator's browser to the daemon's secret store: the agent gets the name
 // back, and nothing here ever holds the value.
 func (t *Tools) askSecret(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
-	var input struct {
-		Name string `json:"name"`
-		Why  string `json:"why"`
-	}
+	var input askSecretInput
 	if err := decode(in.Data, &input, "{name, why}"); err != nil {
 		return extension.WaitPlan{}, err
 	}

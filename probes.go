@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -29,13 +30,16 @@ const (
 // ProbeEvent is a setup.probe Event's data: what the agent ran, why, and
 // its safe result (Redacted when it looked like it held a secret).
 type ProbeEvent struct {
-	Probe    string            `json:"probe"`
-	Args     map[string]string `json:"args,omitempty"`
-	Command  string            `json:"command,omitempty"`
-	Why      string            `json:"why,omitempty"`
-	Result   json.RawMessage   `json:"result,omitempty"`
-	Error    string            `json:"error,omitempty"`
-	Redacted bool              `json:"redacted,omitempty"`
+	Probe   string            `json:"probe"`
+	Args    map[string]string `json:"args,omitempty"`
+	Command string            `json:"command,omitempty"`
+	Why     string            `json:"why,omitempty"`
+	Result  json.RawMessage   `json:"result,omitempty"`
+	Error   string            `json:"error,omitempty"`
+	// Code says what kind of failure Error is, when there is one:
+	// invalid_input, needs_input, timeout or failed.
+	Code     string `json:"code,omitempty"`
+	Redacted bool   `json:"redacted,omitempty"`
 }
 
 // Probes are the setup extension's own probes: `setup.fs.list` and
@@ -235,29 +239,31 @@ func (t *Tools) probes(ctx context.Context, scope domain.ID) map[string]extensio
 // Output that looks like it holds a secret is replaced with a redacted
 // marker before anything sees it.
 func (t *Tools) probe(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
-	var input struct {
-		Probe string            `json:"probe"`
-		Args  map[string]string `json:"args,omitempty"`
-		Why   string            `json:"why"`
-	}
-	if err := decode(in.Data, &input, "{probe, args?, why}"); err != nil {
+	var input probeInput
+	all := t.probes(ctx, a.ScopeID)
+	if err := decode(in.Data, &input, "{probe, args?, why}", map[string]string{"args": "an object whose values are all strings"}); err != nil {
+		// Say which arguments the probe takes, when the call names one.
+		var named struct {
+			Probe string `json:"probe"`
+		}
+		_ = json.Unmarshal(in.Data, &named)
+		if p, ok := all[named.Probe]; ok {
+			var oe *extension.OperationError
+			if errors.As(err, &oe) {
+				oe.Message += "; " + takes(named.Probe, p)
+			}
+		}
 		return domain.Payload{}, err
 	}
 	why, err := text(input.Why, maxContext, "why")
 	if err != nil {
 		return domain.Payload{}, err
 	}
-	all := t.probes(ctx, a.ScopeID)
 	p, ok := all[input.Probe]
 	if !ok {
-		names := make([]string, 0, len(all))
-		for name := range all {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		return domain.Payload{}, refuse("unknown_probe", "no probe %q; the probes are: %s", input.Probe, strings.Join(names, ", "))
+		return domain.Payload{}, refuse("unknown_probe", "no probe %q; the probes are: %s", input.Probe, probeList(all))
 	}
-	if err = probeArgs(p, input.Args); err != nil {
+	if err = probeArgs(input.Probe, p, input.Args); err != nil {
 		return domain.Payload{}, err
 	}
 	if err = scanText(append(values(input.Args), why)...); err != nil {
@@ -276,8 +282,11 @@ func (t *Tools) probe(ctx context.Context, a extension.Authority, in domain.Payl
 	out := map[string]any{"probe": input.Probe}
 	switch {
 	case runErr != nil:
-		ev.Error = probeError(runErr)
-		out["error"] = ev.Error
+		ev.Error, ev.Code = probeError(runErr), probeCode(runErr)
+		out["error"], out["code"] = ev.Error, ev.Code
+		if next := probeNext[ev.Code]; next != "" {
+			out["next"] = next
+		}
 	case looksLikeSecret(res.Output) || looksLikeSecret(res.Command):
 		ev.Redacted, ev.Command = true, ""
 		out["redacted"] = true
@@ -285,8 +294,8 @@ func (t *Tools) probe(ctx context.Context, a extension.Authority, in domain.Payl
 	default:
 		b, err := json.Marshal(res.Output)
 		if err != nil || len(b) > maxProbeOutput {
-			ev.Error = "the output was too large; narrow the probe"
-			out["error"] = ev.Error
+			ev.Error, ev.Code = "the output was too large; narrow the probe", ProbeFailed
+			out["error"], out["code"] = ev.Error, ev.Code
 			break
 		}
 		ev.Result = b
@@ -301,20 +310,130 @@ func (t *Tools) probe(ctx context.Context, a extension.Authority, in domain.Payl
 	return payload(SchemaTool, out), nil
 }
 
-func probeArgs(p extension.SetupProbe, args map[string]string) error {
+// The codes a failed probe's result carries (core's extension.ProbeCode),
+// so the agent knows what to do next.
+const (
+	// ProbeInvalidInput: the arguments are wrong; the error says how.
+	ProbeInvalidInput = "invalid_input"
+	// ProbeNeedsInput: the probe needed an answer it can't ask for.
+	ProbeNeedsInput = "needs_input"
+	// ProbeTimedOut: the probe ran out of time.
+	ProbeTimedOut = "timeout"
+	// ProbeFailed: anything else; the error is all there is.
+	ProbeFailed = "failed"
+)
+
+// probeNext is what to do about a failure, by its code.
+var probeNext = map[string]string{
+	ProbeInvalidInput: "fix the arguments as the error says and run it again",
+	ProbeNeedsInput:   "the probe needed an answer it can't ask for: give it as an argument (for open-conduit.init, as a flag in flags) and run it again, or ask the operator for it first",
+}
+
+// probeFailure is a probe's failure as the host answered it, with its code.
+type probeFailure struct{ code, reason string }
+
+func (e *probeFailure) Error() string { return e.reason }
+
+// probeCode is a failed probe's code: the host's, invalid_input for
+// extension.ErrProbeInput, timeout for a deadline, and failed otherwise.
+func probeCode(err error) string {
+	var pf *probeFailure
+	switch {
+	case errors.As(err, &pf) && pf.code != "":
+		return pf.code
+	case errors.Is(err, extension.ErrProbeInput):
+		return ProbeInvalidInput
+	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), context.DeadlineExceeded.Error()):
+		return ProbeTimedOut
+	}
+	return ProbeFailed
+}
+
+// ProbeArgInfo and ProbeInfo are a probe as setup.read lists it.
+type ProbeArgInfo struct {
+	Name     string `json:"name"`
+	Summary  string `json:"summary,omitempty"`
+	Required bool   `json:"required,omitempty"`
+}
+
+type ProbeInfo struct {
+	Name    string         `json:"name"`
+	Summary string         `json:"summary,omitempty"`
+	Args    []ProbeArgInfo `json:"args"`
+}
+
+// probeInfos lists every probe by name, with the arguments each takes.
+func probeInfos(all map[string]extension.SetupProbe) []ProbeInfo {
+	out := []ProbeInfo{}
+	for _, name := range probeNames(all) {
+		p := all[name]
+		info := ProbeInfo{Name: name, Summary: p.Summary, Args: []ProbeArgInfo{}}
+		for _, a := range p.Args {
+			info.Args = append(info.Args, ProbeArgInfo{Name: a.Name, Summary: a.Summary, Required: a.Required})
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+func probeNames(all map[string]extension.SetupProbe) []string {
+	names := make([]string, 0, len(all))
+	for name := range all {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// probeList is every probe and the arguments it takes, for a refusal.
+func probeList(all map[string]extension.SetupProbe) string {
+	var parts []string
+	for _, name := range probeNames(all) {
+		parts = append(parts, name+" ("+args(all[name])+")")
+	}
+	return strings.Join(parts, "; ")
+}
+
+// takes says which arguments the probe called name takes.
+func takes(name string, p extension.SetupProbe) string {
+	return name + " takes " + args(p) + `, each a string in args`
+}
+
+// args lists a probe's arguments: `type (required): …, flags: …`.
+func args(p extension.SetupProbe) string {
+	if len(p.Args) == 0 {
+		return "no arguments"
+	}
+	var parts []string
+	for _, a := range p.Args {
+		s := a.Name
+		if a.Required {
+			s += " (required)"
+		}
+		if a.Summary != "" {
+			s += ": " + a.Summary
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func probeArgs(name string, p extension.SetupProbe, args map[string]string) error {
 	known := map[string]bool{}
 	for _, a := range p.Args {
 		known[a.Name] = true
-		if a.Required && strings.TrimSpace(args[a.Name]) == "" {
-			return refuse("invalid_input", "%s needs %s (%s)", p.Name, a.Name, a.Summary)
-		}
 	}
-	for name, v := range args {
-		if !known[name] {
-			return refuse("invalid_input", "%s takes no argument %q", p.Name, name)
+	for arg, v := range args {
+		if !known[arg] {
+			return refuse("invalid_input", "%s has no argument %q; %s", name, arg, takes(name, p))
 		}
 		if len(v) > 512 || strings.ContainsAny(v, "\x00\r\n") {
-			return refuse("invalid_input", "argument %s must be one line of at most 512 bytes", name)
+			return refuse("invalid_input", "argument %s must be one line of at most 512 bytes", arg)
+		}
+	}
+	for _, a := range p.Args {
+		if a.Required && strings.TrimSpace(args[a.Name]) == "" {
+			return refuse("invalid_input", "%s needs %s; %s", name, a.Name, takes(name, p))
 		}
 	}
 	return nil
@@ -331,15 +450,17 @@ func values(m map[string]string) []string {
 // probeError is a probe's error for the agent: its own fixed reason, or a
 // timeout.
 func probeError(err error) string {
-	if strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+	if probeCode(err) == ProbeTimedOut {
 		return "the probe timed out"
 	}
 	msg := err.Error()
 	if secretShapes.MatchString(msg) {
 		return "the probe failed"
 	}
-	if len(msg) > 300 {
-		msg = msg[:300]
+	// The host's refusal of an argument lists the ones the probe takes,
+	// which is worth passing on whole.
+	if len(msg) > 1000 {
+		msg = strings.ToValidUTF8(msg[:1000], "")
 	}
 	return msg
 }

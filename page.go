@@ -249,6 +249,8 @@ func note(e domain.Event) (string, bool) {
 			line += ": " + p.Why
 		}
 		switch {
+		case p.Error != "" && p.Code == ProbeNeedsInput:
+			line += " (needs input: " + p.Error + ")"
 		case p.Error != "":
 			line += " (failed: " + p.Error + ")"
 		case p.Redacted:

@@ -102,11 +102,8 @@ func touched(cs changeSet) (scopes, connections map[string]bool) {
 // full the scopes and connections the change set touches, each redacted
 // (secret_refs values become [redacted]). Nothing else of the config.
 func (t *Tools) read(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
-	var input struct{}
-	if len(in.Data) > 0 {
-		if err := decode(in.Data, &input, "{}"); err != nil {
-			return domain.Payload{}, err
-		}
+	if err := noArguments(OpRead, in.Data); err != nil {
+		return domain.Payload{}, err
 	}
 	base, err := t.o.Config.Base(ctx)
 	if err != nil {
@@ -159,6 +156,7 @@ func (t *Tools) read(ctx context.Context, a extension.Authority, in domain.Paylo
 	out := map[string]any{"generation": cs.BaseGeneration, "outline": outline(doc), "settings": json.RawMessage(settings), "changes": changes,
 		"note": "this is the configuration with the approved changes; scopes and connections your changes touch are shown in full, reference text redacted"}
 	out["session"] = sessionInfo(doc, w)
+	out["probes"] = probeInfos(t.probes(ctx, a.ScopeID))
 	if len(full) > 0 {
 		keys := make([]string, 0, len(full))
 		for k := range full {

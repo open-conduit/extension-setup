@@ -18,11 +18,7 @@ const OpTrace = "setup.trace"
 // would pick it up before anything is applied. It writes nothing but its
 // setup.probe record. With no sample it lists the scope's samples.
 func (t *Tools) trace(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
-	var input struct {
-		Scope  string `json:"scope"`
-		Sample string `json:"sample,omitempty"`
-		Why    string `json:"why"`
-	}
+	var input traceInput
 	if err := decode(in.Data, &input, "{scope, sample?, why}"); err != nil {
 		return domain.Payload{}, err
 	}
