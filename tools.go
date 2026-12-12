@@ -29,11 +29,14 @@ const (
 	OpValidate  = "setup.validate"
 	OpProbe     = "setup.probe"
 	OpRead      = "setup.read"
+	// OpAwaitApply parks the session until the operator applies, decides
+	// or writes.
+	OpAwaitApply = "setup.await_apply"
 )
 
 // Operations lists every tool operation (for binding operation lists).
 func Operations() []string {
-	return []string{OpSay, OpAsk, OpAskSecret, OpProbe, OpRead, OpPropose, OpWithdraw, OpValidate, OpTrace}
+	return []string{OpSay, OpAsk, OpAskSecret, OpProbe, OpRead, OpPropose, OpWithdraw, OpValidate, OpAwaitApply, OpTrace}
 }
 
 // AskTimeout is how long a question waits for the operator. With no answer
@@ -86,7 +89,7 @@ func (t *Tools) Registration() extension.Registration {
 	ops := []extension.Operation{{Name: OpSay, Emit: t.say}, {Name: OpAsk, Wait: t.ask}, {Name: OpAskSecret, Wait: t.askSecret},
 		{Name: OpProbe, Handler: t.probe}, {Name: OpRead, Handler: t.read},
 		{Name: OpPropose, Handler: t.propose}, {Name: OpWithdraw, Handler: t.withdraw}, {Name: OpValidate, Handler: t.validate},
-		{Name: OpTrace, Handler: t.trace}}
+		{Name: OpAwaitApply, Wait: t.awaitApply}, {Name: OpTrace, Handler: t.trace}}
 	for i := range ops {
 		ops[i].Summary, ops[i].Input = opDocs[ops[i].Name].summary, opDocs[ops[i].Name].input
 	}
@@ -194,9 +197,10 @@ func parseAsk(data []byte) (askInput, error) {
 }
 
 // ask records the question on the session as setup.question and parks the
-// session until the operator answers it, or AskTimeout passes. Only
-// setup.answer wakes it: a message sent meanwhile is queued for the turn
-// the answer starts.
+// session until the operator answers it, or AskTimeout passes. A message
+// typed instead of an answer wakes it too, as the reply, and so does a
+// decision on its changes or their apply: whatever the operator does, the
+// session answers.
 func (t *Tools) ask(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
 	input, err := parseAsk(in.Data)
 	if err != nil {
@@ -268,9 +272,9 @@ func (t *Tools) park(ctx context.Context, a extension.Authority, q Question, wai
 	}
 	deadline := now.Add(AskTimeout)
 	return extension.WaitPlan{
-		Wait: extension.WaitRequest{Match: domain.EventMatch{Types: []string{TypeAnswer}}, Timeout: &deadline, Description: waitingFor},
+		Wait: extension.WaitRequest{Match: domain.EventMatch{Types: askWakes}, Timeout: &deadline, Description: waitingFor},
 		Output: payload(SchemaTool, map[string]any{"asked": true, "deadline": deadline.Format(time.RFC3339),
-			"next": "end your turn now; any other call is refused until you are resumed with the answer, or after a day without one"}),
+			"next": "end your turn now; any other call is refused until you are resumed with the answer, or after a day without one. A message they type instead of answering is their reply: answer it, and ask again if you still need to"}),
 	}, nil
 }
 
@@ -283,4 +287,64 @@ func latestQuestion(tx storage.Tx, work domain.ID) (Question, error) {
 		return q, err
 	}
 	return q, json.Unmarshal(b, &q)
+}
+
+// askWakes are the Events that end a question's wait: the answer, a
+// message the operator types instead, and their decision on the session's
+// changes or apply of them.
+var askWakes = []string{TypeAnswer, TypeMessage, TypeDecision, TypeApplied}
+
+// applyWakes are the Events that end a wait for the apply: the apply, the
+// operator's decision on a change (a rejection may leave nothing to apply),
+// their validation of the approved changes, and any message they type.
+var applyWakes = []string{TypeApplied, TypeDecision, TypeChecks, TypeMessage}
+
+// awaitApply parks the session until the operator applies its approved
+// changes, or decides, validates or writes meanwhile, or AskTimeout
+// passes. It is the one way a session waits on the apply, so whatever the
+// operator does instead wakes it to answer.
+func (t *Tools) awaitApply(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
+	if err := noArguments(OpAwaitApply, in.Data); err != nil {
+		return extension.WaitPlan{}, err
+	}
+	var pending []string
+	err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
+		w, err := t.session(tx, a)
+		if err != nil {
+			return err
+		}
+		if _, ok := sessionKey(w); !ok {
+			return refuse("not_a_session", "this session has no key to wait on")
+		}
+		cs, st, err := sessionChanges(tx, w)
+		if err != nil {
+			return err
+		}
+		pending = undecided(cs, st)
+		return nil
+	})
+	if err != nil {
+		return extension.WaitPlan{}, err
+	}
+	if len(pending) == 0 {
+		return extension.WaitPlan{}, refuse("nothing_to_apply", "no change is open or approved, so there is nothing to apply: tell the operator, and ask what they want next")
+	}
+	deadline := t.o.Now().Add(AskTimeout)
+	return extension.WaitPlan{
+		Wait: extension.WaitRequest{Match: domain.EventMatch{Types: applyWakes}, Timeout: &deadline, Description: "the operator applying " + strings.Join(pending, " and ")},
+		Output: payload(SchemaTool, map[string]any{"waiting": true, "changes": pending, "deadline": deadline.Format(time.RFC3339),
+			"next": "end your turn now; you are resumed when they apply, decide a change, validate or write to you, or after a day without any of that"}),
+	}, nil
+}
+
+// undecided are the session's changes the operator may still apply: those
+// open or approved, in proposal order.
+func undecided(cs changeSet, st map[string]string) []string {
+	var out []string
+	for _, c := range cs.Changes {
+		if s := st[c.ID]; s == StateProposed || s == StateApproved {
+			out = append(out, c.ID)
+		}
+	}
+	return out
 }
