@@ -26,7 +26,7 @@ open-conduit init setup --base-url https://openrouter.ai/api/v1 --models anthrop
 open-conduit secret set model-api-key
 ```
 
-That writes a `chat-completions` binding with `base_url`, `models` (the first is the default; the model is chosen per session on the Setup page, as on Claude Code), `api_key_secret`, `playbook: setup` and `args: session`. The endpoint's key is the stored secret `model-api-key`, added on the Secrets page or with `open-conduit secret set` before the first session; `--api-key-secret NAME` names another, and `--no-api-key` is for an endpoint that takes none (a local LiteLLM, say). A session there asks questions and asks for secrets as on Claude Code: the executor ends its turn when `setup.ask` or `setup.ask_secret` parks the session, and resumes the conversation with the answer.
+That writes a `chat-completions` binding with `base_url`, `models` (the first is the default; the model is chosen per session on the Setup page, as on Claude Code), `api_key_secret`, `playbook: setup` and `args: session`. The endpoint's key is the stored secret `model-api-key`, added on the Secrets page or with `open-conduit secret set` before the first session; `--api-key-secret NAME` names another, and `--no-api-key` is for an endpoint that takes none (a local LiteLLM, say). A session there asks questions and asks for secrets as on Claude Code: the executor ends its turn when `setup.ask`, `setup.ask_secret` or `setup.await_apply` parks the session, and resumes the conversation with the answer, or with whatever the operator did instead (a message, a decision on a change, the apply).
 
 The package speaks only Open Conduit's extension protocol, through `protocol/sdk`. It is built from this repository and doesn't run inside Open Conduit.
 

@@ -117,7 +117,8 @@ func (a Actions) decide(ctx context.Context, c extension.ActionCall) (extension.
 			p, err := refuseAction("invalid_input", "give a reason of at most 4000 bytes")
 			return p, err, true
 		}
-		return plan(Decision{Changes: []string{id}, Decision: StateRejected, Reason: reason}, "rejected "+id)
+		last := !slices.ContainsFunc(undecided(cs, st), func(x string) bool { return x != id })
+		return plan(Decision{Changes: []string{id}, Decision: StateRejected, Reason: reason, Last: last}, "rejected "+id)
 	}
 }
 
@@ -269,7 +270,10 @@ func decisionRender(e domain.Event) (string, bool) {
 	if d.Reason != "" {
 		out += "\n" + d.Reason
 	}
-	if d.Decision == StateRejected {
+	switch {
+	case d.Decision == StateRejected && d.Last:
+		out += "\nNo change of yours is left to approve or apply. Tell them so, don't propose the same change again, and ask what they want next."
+	case d.Decision == StateRejected:
 		out += "\nDon't propose the same change again; ask what they want instead."
 	}
 	return out, true

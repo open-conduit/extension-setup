@@ -69,6 +69,9 @@ type Decision struct {
 	Changes  []string `json:"changes"`
 	Decision string   `json:"decision"`
 	Reason   string   `json:"reason,omitempty"`
+	// Last, on a rejection, says it left no change open or approved:
+	// nothing is left to apply.
+	Last bool `json:"last,omitempty"`
 }
 
 // Checks is a setup.checks Event's data: the candidate's validation.

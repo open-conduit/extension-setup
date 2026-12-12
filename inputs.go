@@ -69,11 +69,12 @@ var opDocs = map[string]opDoc{
 	OpAskSecret: {"Ask the operator to store a named secret in the page, then end your turn; you get back only that it is stored.", extension.InputSchema[askSecretInput]()},
 	OpProbe: {"Run a read-only probe on the operator's machine. args is an object of strings; setup.read lists every probe and the args it takes.",
 		extension.InputSchema[probeInput]()},
-	OpRead:     {"Read the configuration with the approved changes, this session's executor and credentials, and every probe with its args. Takes no arguments.", extension.InputSchema[noInput]()},
-	OpPropose:  {"Propose one config change (add, replace or remove at a JSON pointer) for the operator to approve or reject.", extension.InputSchema[proposeInput]()},
-	OpWithdraw: {"Take back a change you proposed that the operator hasn't decided yet.", extension.InputSchema[withdrawInput]()},
-	OpValidate: {"Validate the approved changes together and record the result on the session. Takes no arguments.", extension.InputSchema[noInput]()},
-	OpTrace:    {"Trace one of a scope's samples against the config with the approved changes; with no sample, list the scope's samples.", extension.InputSchema[traceInput]()},
+	OpRead:       {"Read the configuration with the approved changes, this session's executor and credentials, and every probe with its args. Takes no arguments.", extension.InputSchema[noInput]()},
+	OpPropose:    {"Propose one config change (add, replace or remove at a JSON pointer) for the operator to approve or reject.", extension.InputSchema[proposeInput]()},
+	OpWithdraw:   {"Take back a change you proposed that the operator hasn't decided yet.", extension.InputSchema[withdrawInput]()},
+	OpValidate:   {"Validate the approved changes together and record the result on the session. Takes no arguments.", extension.InputSchema[noInput]()},
+	OpAwaitApply: {"Wait for the operator to apply the approved changes, then end your turn: their apply, a decision on a change, a validation or a message resumes you. Takes no arguments.", extension.InputSchema[noInput]()},
+	OpTrace:      {"Trace one of a scope's samples against the config with the approved changes; with no sample, list the scope's samples.", extension.InputSchema[traceInput]()},
 }
 
 // decode reads an operation's input into out, refusing with what was
