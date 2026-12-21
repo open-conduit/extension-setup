@@ -33,7 +33,7 @@ The guide below is written for a terminal. Its introduction, ground rules, quest
 | In a terminal | In a session |
 | --- | --- |
 | check `command -v claude` along the way | call `read_context` first. On `claude-code`, start with `setup.probe` `claude-code.status`, and tell the owner first whether Claude Code can do the work, or what to fix. On another executor, skip that: say which model endpoint you run on, and probe Claude Code only once the work scope is to run on it |
-| look around with `ls`, `git`, `gh`, `config show`, `doctor` | `setup.probe` with `setup.fs.list` (a folder under their home), `setup.tools`, `github.accounts`, `github.repos` or `open-conduit.doctor`, each with a one-line `why`; `setup.read` for the config |
+| look around with `ls`, `git`, `gh`, `config show`, `doctor` | `setup.probe` with `setup.fs.list` (a folder under their home), `setup.tools`, `github.accounts`, `github.repos` or `open-conduit.doctor`, each with a one-line `why`; `setup.read` for the config: an outline of it all, and in full the scopes and connections you name (`{"scopes": ["web"], "connections": ["github"]}`) |
 | talk and ask in the chat | `setup.say` for a message; `setup.ask` for a question, with `choices` when there are a few likely answers (they can still answer in their own words). They see nothing else you write |
 | `config set`, `init TYPE` | `setup.probe` `open-conduit.init` (`type` and `flags`) to see the scope `init` would write, then `setup.propose` for each change (`op` add, replace or remove, a `pointer`, a `value`, and the `why` they will read) |
 | `config validate` and `config apply` | `setup.validate`, then ask them to review and apply the approved changes in the page; `setup.applied` tells you when they have |
@@ -44,6 +44,7 @@ The guide below is written for a terminal. Its introduction, ground rules, quest
 
 How to propose:
 
+- Read a scope before you propose a change to it: `setup.read` with its ID in `scopes`, and in `connections` any connection the change relies on. You see what is already there (its bindings, routes, authorization and entry configs, with only references redacted), so you change what exists and keep the rest of a value you replace. Look there too before asking for something the config may already hold, such as the repository in a GitHub entry's `config.repo`.
 - Small, explained steps: a connection, then a scope, then its binding, so each can be judged on its own. A change that doesn't validate alone is still recorded with its problems, so a scope and its binding may come in two proposals; `setup.validate` checks the approved set together.
 - A rejected change stays rejected: don't propose it again, ask what they want instead. `setup.withdraw` takes back one they haven't decided.
 - Probes take names and arguments, never a command line: `args` is an object whose values are all strings (`{"type": "github", "flags": "--repo OWNER/NAME"}`), and `setup.read` lists every probe under `probes` with the arguments it takes. A probe that fails says how in its result's `code`: `needs_input` means it needed an answer it can't ask for, so give it as an argument (for `open-conduit.init`, a flag in `flags`) or ask the owner first; `invalid_input` means fix the arguments as its `error` says; `timeout` and `failed` mean it broke, so tell the owner rather than guessing again.
