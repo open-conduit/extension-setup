@@ -39,6 +39,11 @@ type probeInput struct {
 
 type noInput struct{}
 
+type readInput struct {
+	Scopes      []string `json:"scopes,omitempty" doc:"IDs of scopes to show in full, from the outline: every scope you are about to propose a change to, or whose settings you need. Leave out for the outline and the scopes your changes touch."`
+	Connections []string `json:"connections,omitempty" doc:"IDs of connections to show in full, from the outline."`
+}
+
 type proposeInput struct {
 	Op      string          `json:"op" doc:"add, replace or remove."`
 	Pointer string          `json:"pointer" doc:"A JSON pointer into the config document, such as /scopes/- or /scopes/1/bindings/0/config/model."`
@@ -69,7 +74,8 @@ var opDocs = map[string]opDoc{
 	OpAskSecret: {"Ask the operator to store a named secret in the page, then end your turn; you get back only that it is stored.", extension.InputSchema[askSecretInput]()},
 	OpProbe: {"Run a read-only probe on the operator's machine. args is an object of strings; setup.read lists every probe and the args it takes.",
 		extension.InputSchema[probeInput]()},
-	OpRead:       {"Read the configuration with the approved changes, this session's executor and credentials, and every probe with its args. Takes no arguments.", extension.InputSchema[noInput]()},
+	OpRead: {"Read the config with the approved changes: an outline, and in full each scope or connection you name. Read a scope before proposing a change to it. Also lists your executor, credentials and probes.",
+		extension.InputSchema[readInput]()},
 	OpPropose:    {"Propose one config change (add, replace or remove at a JSON pointer) for the operator to approve or reject.", extension.InputSchema[proposeInput]()},
 	OpWithdraw:   {"Take back a change you proposed that the operator hasn't decided yet.", extension.InputSchema[withdrawInput]()},
 	OpValidate:   {"Validate the approved changes together and record the result on the session. Takes no arguments.", extension.InputSchema[noInput]()},

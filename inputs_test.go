@@ -49,7 +49,10 @@ func TestInputRefusals(t *testing.T) {
 			}
 		}
 	}
-	if got := call(tools.read, `{"args":{"scope":"x"}}`); got != "invalid_input: setup.read takes no arguments; call it with {}" {
+	if got := call(tools.read, `{"args":{"scope":"x"}}`); !strings.Contains(got, `invalid_input: there is no field "args"; give {scopes?, connections?}`) {
+		t.Errorf("read: %s", got)
+	}
+	if got := call(tools.read, `{"scopes":"web"}`); !strings.Contains(got, "scopes must be a list of strings, not a string") {
 		t.Errorf("read: %s", got)
 	}
 	if got := call(tools.validate, `{"apply":true}`); !strings.Contains(got, "setup.validate takes no arguments") {
