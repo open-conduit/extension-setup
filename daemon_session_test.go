@@ -639,9 +639,9 @@ func TestDaemonCredentialOnce(t *testing.T) {
 	fake := t.TempDir()
 	turn := extensiontest.Turn{State: "finished", Calls: []extensiontest.Call{
 		{Operation: "setup.read", RequestID: "r1", Input: map[string]any{}},
-		{Operation: "setup.propose", RequestID: "p1", Input: map[string]any{"op": "add", "pointer": "/scopes/-",
-			"value": map[string]any{"id": "work", "name": "Work", "secret_refs": map[string]any{setup.ModelSecret: "stored:" + setup.ModelSecret}},
-			"why":   "this machine has no Claude login, so the project's agent uses the key you stored for this session"}},
+		{Operation: "setup.propose", RequestID: "p1", Input: map[string]any{"title": "Set up the Work project", "edits": []any{map[string]any{"op": "add", "pointer": "/scopes/-",
+			"value": map[string]any{"id": "work", "name": "Work", "secret_refs": map[string]any{setup.ModelSecret: "stored:" + setup.ModelSecret}}}},
+			"why": "this machine has no Claude login, so the project's agent uses the key you stored for this session"}},
 	}}
 	claude, err := extensiontest.FakeClaude(fake, turn, turn)
 	if err != nil {
@@ -725,9 +725,9 @@ func TestDaemonChatCredentialOnce(t *testing.T) {
 			}
 			chat := newFakeChat(t,
 				chatCall("r1", "setup_read", `{}`),
-				chatCall("p1", "setup_propose", mustJSONString(map[string]any{"op": "add", "pointer": "/scopes/-",
-					"value": map[string]any{"id": "work", "name": "Work", "secret_refs": map[string]any{name: "stored:" + name}},
-					"why":   "the project's agent uses the endpoint key you stored for this session"})),
+				chatCall("p1", "setup_propose", mustJSONString(map[string]any{"title": "Set up the Work project", "edits": []any{map[string]any{"op": "add", "pointer": "/scopes/-",
+					"value": map[string]any{"id": "work", "name": "Work", "secret_refs": map[string]any{name: "stored:" + name}}}},
+					"why": "the project's agent uses the endpoint key you stored for this session"})),
 				chatCall("c1", "declare_outcome", `{"kind":"completed","summary":"proposed the stored key"}`),
 			)
 			e := setup.Endpoint{BaseURL: chat.URL + "/v1", Models: []string{"fake-a"}, Secret: secret}

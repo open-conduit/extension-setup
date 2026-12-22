@@ -19,9 +19,10 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// A change set is a session's list of JSON-pointer edits to the config
-// file, each with a reason, waiting for the operator. It lives in the
-// extension's KV namespace, keyed by the session's Work. The agent proposes
+// A change set is a session's list of changes to the config file, each one
+// thing the operator decides: JSON-pointer edits made together, with a
+// title and a reason. It lives in the extension's KV namespace, keyed by
+// the session's Work. The agent proposes
 // and withdraws; the operator approves and rejects through actions, whose
 // setup.decision Events are the record of each decision (an action may not
 // write state); only the operator applies the candidate, the base text
@@ -50,16 +51,26 @@ const (
 // reads back.
 const Redacted = "[redacted]"
 
-// Proposal is a setup.proposal Event's data. Before and After are redacted
-// under secret_refs.
+// Proposal is a setup.proposal Event's data.
 type Proposal struct {
-	Change      string                    `json:"change"`
-	Op          string                    `json:"op"`
-	Pointer     string                    `json:"pointer"`
-	Before      json.RawMessage           `json:"before,omitempty"`
-	After       json.RawMessage           `json:"after,omitempty"`
+	Change string         `json:"change"`
+	Title  string         `json:"title,omitempty"`
+	Edits  []ProposalEdit `json:"edits,omitempty"`
+	// Op and Pointer are the edit of an Event recorded when a change was one
+	// edit with no title.
+	Op          string                    `json:"op,omitempty"`
+	Pointer     string                    `json:"pointer,omitempty"`
 	Why         string                    `json:"why"`
 	Diagnostics []inproc.ConfigDiagnostic `json:"diagnostics,omitempty"`
+}
+
+// ProposalEdit is one edit of a change as Events carry it and the agent
+// reads it back: Before and After are redacted under secret_refs.
+type ProposalEdit struct {
+	Op      string          `json:"op"`
+	Pointer string          `json:"pointer"`
+	Before  json.RawMessage `json:"before,omitempty"`
+	After   json.RawMessage `json:"after,omitempty"`
 }
 
 // Decision is a setup.decision Event's data: the operator's approval or
@@ -109,14 +120,13 @@ type changeSet struct {
 	PendingHash string `json:"pending_hash,omitempty"`
 }
 
-// change is one proposed edit. Value may hold reference text.
+// change is one thing the operator decides: edits made in order, all or
+// none of them.
 type change struct {
 	ID          string                    `json:"id"`
 	Request     string                    `json:"request"`
-	Op          string                    `json:"op"`
-	Pointer     string                    `json:"pointer"`
-	Value       json.RawMessage           `json:"value,omitempty"`
-	Before      json.RawMessage           `json:"before,omitempty"`
+	Title       string                    `json:"title,omitempty"`
+	Edits       []edit                    `json:"edits"`
 	Why         string                    `json:"why"`
 	Diagnostics []inproc.ConfigDiagnostic `json:"diagnostics,omitempty"`
 	Withdrawn   bool                      `json:"withdrawn,omitempty"`
@@ -124,6 +134,70 @@ type change struct {
 	// Since is the acceptance watermark of the proposal, or of the rebase
 	// that returned it to proposed: only decisions after it count.
 	Since uint64 `json:"since"`
+}
+
+// edit is one edit of a change. Value may hold reference text. Before is
+// what was at the pointer once the edits ahead of it were made.
+type edit struct {
+	Op      string          `json:"op"`
+	Pointer string          `json:"pointer"`
+	Value   json.RawMessage `json:"value,omitempty"`
+	Before  json.RawMessage `json:"before,omitempty"`
+}
+
+// UnmarshalJSON also reads a change stored when each was one edit, whose
+// fields were the change's own.
+func (c *change) UnmarshalJSON(b []byte) error {
+	type stored change
+	var v struct {
+		stored
+		edit
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*c = change(v.stored)
+	if len(c.Edits) == 0 && v.Op != "" {
+		c.Edits = []edit{v.edit}
+	}
+	return nil
+}
+
+// redacted are the change's edits without reference text.
+func (c change) redacted() []ProposalEdit {
+	out := make([]ProposalEdit, len(c.Edits))
+	for i, e := range c.Edits {
+		out[i] = ProposalEdit{Op: e.Op, Pointer: e.Pointer, Before: redact(e.Pointer, e.Before), After: redact(e.Pointer, e.Value)}
+	}
+	return out
+}
+
+// editError is the edit of a change that could not be made.
+type editError struct {
+	index int
+	edit  edit
+	err   error
+}
+
+func (e *editError) Error() string {
+	return "edit " + strconv.Itoa(e.index+1) + " (" + e.edit.Op + " " + e.edit.Pointer + "): " + e.err.Error()
+}
+func (e *editError) Unwrap() error { return e.err }
+
+// makeEdits makes edits in order to the text behind handle: the result, and
+// what each found at its pointer. The first that can't be made ends it with
+// an *editError and no result, so a change is never made in part.
+func makeEdits(ctx context.Context, host inproc.ConfigHost, handle string, edits []edit) (built, []json.RawMessage, error) {
+	out := built{Handle: handle}
+	befores := make([]json.RawMessage, len(edits))
+	for i, e := range edits {
+		r, err := host.Edit(ctx, out.Handle, e.Op, e.Pointer, e.Value)
+		if err != nil {
+			return built{}, befores, &editError{index: i, edit: e, err: err}
+		}
+		out, befores[i] = built{Handle: r.Handle, Text: r.Text}, compact(r.Before)
+	}
+	return out, befores, nil
 }
 
 func loadChangeSet(tx storage.Tx, work domain.ID) (changeSet, bool, error) {
@@ -233,7 +307,8 @@ type built struct {
 }
 
 // candidate is the base plus the approved changes, in proposal order, built
-// by the host. An approved change that no longer applies is a diagnostic.
+// by the host. An approved change with an edit that no longer
+// applies is a diagnostic, and none of its edits are made.
 func candidate(ctx context.Context, host inproc.ConfigHost, cs changeSet, st map[string]string) (built, []string, []inproc.ConfigDiagnostic) {
 	out := built{Handle: cs.BaseHandle, Text: []byte(cs.BaseRedacted)}
 	var ids []string
@@ -242,12 +317,17 @@ func candidate(ctx context.Context, host inproc.ConfigHost, cs changeSet, st map
 		if st[c.ID] != StateApproved {
 			continue
 		}
-		e, err := host.Edit(ctx, out.Handle, c.Op, c.Pointer, c.Value)
+		next, _, err := makeEdits(ctx, host, out.Handle, c.Edits)
 		if err != nil {
-			diags = append(diags, inproc.ConfigDiagnostic{Path: c.Pointer, Code: "edit_failed", Message: c.ID + ": " + err.Error()})
+			d := inproc.ConfigDiagnostic{Code: "edit_failed", Message: c.ID + ": " + err.Error()}
+			var ee *editError
+			if errors.As(err, &ee) {
+				d.Path = ee.edit.Pointer
+			}
+			diags = append(diags, d)
 			continue
 		}
-		out = built{Handle: e.Handle, Text: e.Text}
+		out = next
 		ids = append(ids, c.ID)
 	}
 	return out, ids, diags
@@ -351,10 +431,10 @@ func inFolder(cs changeSet, pointer string) bool {
 }
 
 // refresh moves a change set onto the configuration now when it has moved
-// (a generation applied, or the file edited): each change's before is
-// recomputed, and a decided change whose before changed returns to
-// proposed. latest is the acceptance watermark the returned changes count
-// decisions after.
+// (a generation applied, or the file edited): what each change's edits
+// find is recomputed, and a decided change returns to proposed, whole, when
+// any of that changed or an edit no longer applies. latest is the
+// acceptance watermark the returned changes count decisions after.
 func refresh(ctx context.Context, cs changeSet, base inproc.ConfigBase, host inproc.ConfigHost, latest uint64) changeSet {
 	if cs.BaseGeneration == base.Generation && cs.BaseHandle == base.Handle {
 		return cs
@@ -364,14 +444,14 @@ func refresh(ctx context.Context, cs changeSet, base inproc.ConfigBase, host inp
 		if c.Applied != "" || c.Withdrawn {
 			continue
 		}
-		op := OpAdd
-		if c.Op == OpRemove {
-			op = OpRemove
+		_, befores, err := makeEdits(ctx, host, base.Handle, c.Edits)
+		moved := err != nil
+		for j, before := range befores {
+			moved = moved || !bytes.Equal(before, compact(c.Edits[j].Before))
+			cs.Changes[i].Edits[j].Before = before
 		}
-		e, err := host.Edit(ctx, base.Handle, op, c.Pointer, c.Value)
-		before := e.Before
-		if err != nil || !bytes.Equal(compact(before), compact(c.Before)) {
-			cs.Changes[i].Before, cs.Changes[i].Since = before, latest
+		if moved {
+			cs.Changes[i].Since = latest
 		}
 	}
 	return cs

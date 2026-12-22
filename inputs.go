@@ -45,10 +45,15 @@ type readInput struct {
 }
 
 type proposeInput struct {
+	Title string      `json:"title" doc:"What the change does, in one line of the operator's own words: Let the Slack agent hand code work to acme/web. No pointers or config terms."`
+	Why   string      `json:"why" doc:"Why, and what it means for them, for the operator who approves or rejects it."`
+	Edits []editInput `json:"edits" doc:"Every edit the change needs, made in order and approved or rejected together. A later edit may address what an earlier one added."`
+}
+
+type editInput struct {
 	Op      string          `json:"op" doc:"add, replace or remove."`
 	Pointer string          `json:"pointer" doc:"A JSON pointer into the config document, such as /scopes/- or /scopes/1/bindings/0/config/model."`
 	Value   json.RawMessage `json:"value,omitempty" doc:"The JSON value to add or replace with; leave out for remove."`
-	Why     string          `json:"why" doc:"What the change does and why, for the operator who approves or rejects it."`
 }
 
 type withdrawInput struct {
@@ -76,7 +81,7 @@ var opDocs = map[string]opDoc{
 		extension.InputSchema[probeInput]()},
 	OpRead: {"Read the config with the approved changes: an outline, and in full each scope or connection you name. Read a scope before proposing a change to it. Also lists your executor, credentials and probes.",
 		extension.InputSchema[readInput]()},
-	OpPropose:    {"Propose one config change (add, replace or remove at a JSON pointer) for the operator to approve or reject.", extension.InputSchema[proposeInput]()},
+	OpPropose:    {"Propose one change for the operator to approve or reject: one thing they would recognise, with a title in their words and every config edit it needs.", extension.InputSchema[proposeInput]()},
 	OpWithdraw:   {"Take back a change you proposed that the operator hasn't decided yet.", extension.InputSchema[withdrawInput]()},
 	OpValidate:   {"Validate the approved changes together and record the result on the session. Takes no arguments.", extension.InputSchema[noInput]()},
 	OpAwaitApply: {"Wait for the operator to apply the approved changes, then end your turn: their apply, a decision on a change, a validation or a message resumes you. Takes no arguments.", extension.InputSchema[noInput]()},

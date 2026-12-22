@@ -20,7 +20,7 @@ func TestReadInFull(t *testing.T) {
 		"scopes":[{"id":"web","extensions":[{"name":"github","config":{"repo":"acme/web"}}]},{"id":"api"}]}`), &doc); err != nil {
 		t.Fatal(err)
 	}
-	touchesAPI := changeSet{Changes: []change{{Pointer: "/scopes/api/name"}}}
+	touchesAPI := changeSet{Changes: []change{{Edits: []edit{{Pointer: "/settings/x"}, {Pointer: "/scopes/api/name"}}}}}
 	for _, c := range []struct {
 		in   string
 		cs   changeSet

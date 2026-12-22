@@ -2,7 +2,7 @@
 
 Open Conduit's web setup assistant, as an installed extension package.
 
-From the web view's Setup page, the operator starts a session: an agent running the setup playbook looks at the machine, says what it finds, asks what the operator wants and proposes config changes. The operator approves or rejects each one, validates them, and applies them. The agent never changes the config itself.
+From the web view's Setup page, the operator starts a session: an agent running the setup playbook looks at the machine, says what it finds, asks what the operator wants and proposes config changes. A change is one thing the operator would recognise, with a title in their words and every edit it needs: they approve or reject it whole, validate what they approved, and apply it. The agent never changes the config itself.
 
 A session can ask for a credential in the page: `setup.ask_secret` draws a password field and a file picker (for a multi-line value such as a GitHub App's private key) through the public `extension.Action.Secret` contract, the web view stores the value as the signed-in operator, and the agent learns only that the name is stored.
 
@@ -40,7 +40,7 @@ Open Conduit pins the version it bundles with a `tool` directive in its `go.mod`
 ## Compatibility
 
 - **Protocol:** version 1.
-- **Open Conduit:** the commit this module's `go.mod` requires, or later. A build that lacks a surface the manifest declares (`entry_gated`, route `binding`, `setup.first_run`, pages, `config_candidate` and `secret_actions`) refuses the package at install and at start, so a host that can't take a secret privately never draws the request as a text box.
+- **Open Conduit:** the commit this module's `go.mod` requires, or later. A build that lacks a surface the manifest declares (`entry_gated`, route `binding`, `setup.first_run`, pages, `config_candidate`, `candidate_edits` and `secret_actions`) refuses the package at install and at start, so a host that can't take a secret privately never draws the request as a text box, and one that can't draw every edit of a change never offers to approve it.
 - **KV:** the change sets live in `setup.changesets` and the sessions' questions in `setup.sessions`, as they did when setup was compiled into Open Conduit, so sessions in flight carry over.
 
 ## Layout

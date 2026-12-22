@@ -228,7 +228,11 @@ func note(e domain.Event) (string, bool) {
 		if json.Unmarshal(e.Data.Data, &p) != nil || p.Change == "" {
 			return "", false
 		}
-		line := "Proposed " + p.Change + ": " + p.Op + " " + p.Pointer
+		what := p.Title
+		if what == "" {
+			what = p.Op + " " + p.Pointer
+		}
+		line := "Proposed " + p.Change + ": " + what
 		if n := len(p.Diagnostics); n > 0 {
 			line += " (" + plural(n, "problem") + ")"
 		}

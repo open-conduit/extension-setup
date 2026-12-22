@@ -43,7 +43,8 @@ func wakeSession(t *testing.T, turns ...extensiontest.Turn) (*extensiontest.Inst
 }
 
 func proposeCall(id, pointer string, value any) extensiontest.Call {
-	return extensiontest.Call{Operation: "setup.propose", RequestID: id, Input: map[string]any{"op": "add", "pointer": pointer, "value": value, "why": "for the test"}}
+	return extensiontest.Call{Operation: "setup.propose", RequestID: id, Input: map[string]any{"title": "Change " + id, "why": "for the test",
+		"edits": []any{map[string]any{"op": "add", "pointer": pointer, "value": value}}}}
 }
 
 // wakes invokes the operator's action on the parked session and returns
