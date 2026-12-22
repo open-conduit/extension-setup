@@ -26,8 +26,14 @@ import (
 func TestDaemonSetupChangeSet(t *testing.T) {
 	fake := t.TempDir()
 	release := filepath.Join(fake, "release")
+	edit := func(op, pointer string, value any) map[string]any {
+		return map[string]any{"op": op, "pointer": pointer, "value": value}
+	}
+	group := func(id, title, why string, edits ...map[string]any) extensiontest.Call {
+		return extensiontest.Call{Operation: "setup.propose", RequestID: id, Input: map[string]any{"title": title, "why": why, "edits": edits}}
+	}
 	propose := func(id, op, pointer string, value any, why string) extensiontest.Call {
-		return extensiontest.Call{Operation: "setup.propose", RequestID: id, Input: map[string]any{"op": op, "pointer": pointer, "value": value, "why": why}}
+		return group(id, "Change "+id, why, edit(op, pointer, value))
 	}
 	// The first turn proposes, validates and probes, asks whether to go
 	// on, then holds until the test releases it (so its token is live);
@@ -35,7 +41,11 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	claude, err := extensiontest.FakeClaude(fake,
 		extensiontest.Turn{State: "help", Barrier: release, Calls: []extensiontest.Call{
 			propose("c1", "replace", "/scopes/setup/name", "Set up", "a clearer name"),
-			propose("c2", "add", "/settings/reconcile_seconds", 600, "reconcile every ten minutes"),
+			group("partial", "Half a change", "the second edit has nothing to replace",
+				edit("add", "/settings/concurrency", 7), edit("replace", "/scopes/nowhere/name", "x")),
+			// A change of several edits, the last on what the first added.
+			group("c2", "Check for new work every ten minutes", "the default is fifteen",
+				edit("add", "/settings/reconcile_seconds", 300), edit("add", "/settings/concurrency", 2), edit("replace", "/settings/reconcile_seconds", 600)),
 			propose("literal", "add", "/scopes/setup/secret_refs/token", "ghp_notareference", "the token"),
 			propose("c3", "add", "/scopes/setup/secret_refs/token", "keyring:github-token", "the token, by reference"),
 			{Operation: "setup.withdraw", RequestID: "w3", Input: map[string]any{"change": "c3", "reason": "not needed yet"}},
@@ -81,6 +91,12 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	if r := result["literal"]; !r.IsError || !strings.Contains(r.Text, "not_a_reference") {
 		t.Fatalf("a literal secret was not refused: %+v", r)
 	}
+	if r := result["partial"]; !r.IsError || !strings.Contains(r.Text, "invalid_pointer") || !strings.Contains(r.Text, "edit 2 (replace /scopes/nowhere/name)") {
+		t.Fatalf("a change with an edit that can't be made was not refused: %+v", r)
+	}
+	if r := result["c2"]; r.IsError || !strings.Contains(r.Text, "c2") {
+		t.Fatalf("a change of several edits: %+v", r)
+	}
 	// Probes, the read and the trace, each through the toolbelt: an unknown
 	// probe and text with a token's shape are refused.
 	var probed strings.Builder
@@ -123,8 +139,8 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 		t.Errorf("the agent's token reached an operator endpoint on the management socket: %v", err)
 	}
 	for name, call := range map[string]client.ToolCall{
-		"an apply op":         {Operation: "setup.propose", Input: json.RawMessage(`{"op":"apply","pointer":"/","value":{},"why":"apply it"}`)},
-		"an expected gen":     {Operation: "setup.propose", Input: json.RawMessage(`{"op":"replace","pointer":"/scopes/setup/name","value":"x","why":"x","expected_generation":"1"}`)},
+		"an apply op":         {Operation: "setup.propose", Input: json.RawMessage(`{"title":"x","why":"apply it","edits":[{"op":"apply","pointer":"/","value":{}}]}`)},
+		"an expected gen":     {Operation: "setup.propose", Input: json.RawMessage(`{"title":"x","why":"x","edits":[{"op":"replace","pointer":"/scopes/setup/name","value":"x"}],"expected_generation":"1"}`)},
 		"a validate to apply": {Operation: "setup.validate", Input: json.RawMessage(`{"apply":true}`)},
 		"core config apply":   {Operation: "config.apply", Input: json.RawMessage(`{}`)},
 		"core emit":           {Operation: "emit", Input: json.RawMessage(`{"type":"setup.applied","delivery_id":"x"}`)},
@@ -172,13 +188,18 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	// from the candidate, which has nothing to apply until a change is
 	// approved.
 	panels, err := c.Panels(ctx, session)
-	if err != nil || len(panels) != 2 || panels[0].ID != "conversation" || !strings.Contains(mustJSONString(panels), "Proposed c1: replace /scopes/setup/name") || strings.Contains(mustJSONString(panels), "keyring:") {
+	if err != nil || len(panels) != 2 || panels[0].ID != "conversation" || !strings.Contains(mustJSONString(panels), "Proposed c2: Check for new work every ten minutes") || strings.Contains(mustJSONString(panels), "keyring:") {
 		t.Fatalf("panels: %s %v", mustJSONString(panels), err)
 	}
 	review, err := c.WorkConfigCandidate(ctx, session.WorkID)
 	if err != nil || review.CandidateHash != "" || review.ConfigText != "" || len(review.Changes) != 4 || string(review.Changes[0].Before) != `"Setup"` ||
 		review.Changes[0].Approve != "approve_c1" || review.Changes[2].State != "withdrawn" || review.Changes[2].Approve != "" || !strings.Contains(mustJSONString(review.Changes), "keyring:github-token") || !strings.HasPrefix(review.ApproveAll, "approve_all_") {
 		t.Fatalf("review: %s %v", mustJSONString(review), err)
+	}
+
+	if c2 := review.Changes[1]; c2.Title != "Check for new work every ten minutes" || c2.Op != "" || c2.Pointer != "" || len(c2.Edits) != 3 || c2.Approve != "approve_c2" ||
+		c2.Edits[1].Pointer != "/settings/concurrency" || string(c2.Edits[2].Before) != "300" || string(c2.Edits[2].After) != "600" {
+		t.Fatalf("the review of a change of several edits: %s", mustJSONString(c2))
 	}
 
 	actions := func() map[string]client.Action {
@@ -221,7 +242,7 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	}
 
 	cand, err := c.WorkConfigCandidate(ctx, session.WorkID)
-	if err != nil || cand.BaseGeneration != "1" || !strings.Contains(cand.ConfigText, `"name": "Set up"`) || !strings.Contains(cand.ConfigText, `"reconcile_seconds": 600`) || strings.Contains(cand.ConfigText, "github-token") {
+	if err != nil || cand.BaseGeneration != "1" || !strings.Contains(cand.ConfigText, `"name": "Set up"`) || !strings.Contains(cand.ConfigText, `"reconcile_seconds": 600`) || !strings.Contains(cand.ConfigText, `"concurrency": 2`) || strings.Contains(cand.ConfigText, "github-token") {
 		t.Fatalf("candidate: %+v %v", cand, err)
 	}
 	if _, err = c.ApplyConfigText(ctx, []byte(cand.ConfigText), cand.CandidateHash, cand.BaseGeneration, "apply"); err != nil {

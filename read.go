@@ -70,8 +70,12 @@ func outline(doc map[string]any) Outline {
 // touched are the scopes and connections a change set's changes reach.
 func touched(cs changeSet) (scopes, connections map[string]bool) {
 	scopes, connections = map[string]bool{}, map[string]bool{}
+	var edits []edit
 	for _, c := range cs.Changes {
-		parts := strings.Split(c.Pointer, "/")
+		edits = append(edits, c.Edits...)
+	}
+	for _, e := range edits {
+		parts := strings.Split(e.Pointer, "/")
 		if len(parts) < 2 {
 			continue
 		}
@@ -84,7 +88,7 @@ func touched(cs changeSet) (scopes, connections map[string]bool) {
 			var v struct {
 				ID string `json:"id"`
 			}
-			_ = json.Unmarshal(c.Value, &v)
+			_ = json.Unmarshal(e.Value, &v)
 			id = v.ID
 		}
 		switch parts[1] {
@@ -184,8 +188,7 @@ func (t *Tools) read(ctx context.Context, a extension.Authority, in domain.Paylo
 	}
 	changes := []map[string]any{}
 	for _, c := range cs.Changes {
-		changes = append(changes, map[string]any{"change": c.ID, "op": c.Op, "pointer": c.Pointer, "state": st[c.ID],
-			"before": redact(c.Pointer, c.Before), "after": redact(c.Pointer, c.Value)})
+		changes = append(changes, map[string]any{"change": c.ID, "title": c.Title, "state": st[c.ID], "edits": c.redacted()})
 	}
 	settings, _ := json.Marshal(doc["settings"])
 	out := map[string]any{"generation": cs.BaseGeneration, "outline": outline(doc), "settings": json.RawMessage(settings), "changes": changes,

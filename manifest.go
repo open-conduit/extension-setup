@@ -46,8 +46,11 @@ func Manifest() protocol.Manifest {
 		Panels:        true,
 		// Core draws the page and reviews and applies the change set.
 		ConfigCandidate: true,
-		Render:          true,
-		Playbooks:       PlaybookDir,
+		// A change may hold several edits, approved as one. A host too old
+		// to draw them all refuses the package.
+		CandidateEdits: true,
+		Render:         true,
+		Playbooks:      PlaybookDir,
 	}
 	for _, pg := range (&Extension{}).Pages() {
 		p.Pages = append(p.Pages, protocol.PageDecl{ID: pg.ID, Title: pg.Title, Summary: pg.Summary, Entry: pg.Entry, WorkKind: pg.WorkKind, Start: pg.Start, Compose: pg.Compose, Route: pg.Route})
@@ -102,7 +105,7 @@ func Certification() protocol.CertificationFile {
 		Entries: []protocol.ConfigEntry{{ScopeID: CertifyScope, Type: Type, Name: Type, Config: json.RawMessage(`{}`)}},
 		Routes:  cases,
 		Operations: []protocol.OperationCase{
-			bad(OpPropose, `{"op":"add","pointer":"no-slash","why":"certify"}`),
+			bad(OpPropose, `{"title":"certify","why":"certify","edits":[{"op":"add","pointer":"no-slash","value":1}]}`),
 			bad(OpRead, `{"unknown":true}`),
 			bad(OpTrace, `{"scope":"setup"}`),
 			bad(OpWithdraw, `{"unknown":true}`),

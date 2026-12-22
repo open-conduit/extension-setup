@@ -63,6 +63,34 @@ func TestInputRefusals(t *testing.T) {
 	}
 }
 
+// A proposal is refused whole, saying which edit was wrong.
+func TestParsePropose(t *testing.T) {
+	ok := `{"op":"add","pointer":"/settings/x","value":1}`
+	propose := func(title, edits string) string { return `{"title":"` + title + `","why":"y","edits":` + edits + `}` }
+	for in, want := range map[string]string{
+		propose("Two settings", "["+ok+","+ok+"]"):                        "",
+		propose("", "["+ok+"]"):                                           "title is required",
+		propose(`a\nb`, "["+ok+"]"):                                       "title must be one line",
+		propose("t", "[]"):                                                "a list of 1 to 50 edits",
+		propose("t", "["+strings.Repeat(ok+",", maxEdits)+ok+"]"):         "a list of 1 to 50 edits",
+		propose("t", ok):                                                  "edits must be a list of {op, pointer, value?} objects, not an object",
+		propose("t", "["+ok+`,{"op":"remove","pointer":"/x","value":1}]`): "edit 2: remove takes no value",
+		propose("t", "["+ok+`,{"op":"add","pointer":"/scopes/s/secret_refs/k","value":"plain"}]`):   "not_a_reference: edit 2:",
+		propose("t", "["+ok+`,{"op":"add","pointer":"/x","value":"ghp_abcdefghijklmnopqrstuvwx"}]`): "looks_like_secret: edit 2:",
+		propose("t", `[{"op":"add","pointer":"/x","value":"`+strings.Repeat("v", maxValue/2)+`"},`+
+			`{"op":"add","pointer":"/y","value":"`+strings.Repeat("v", maxValue/2)+`"}]`): "at most 65536 bytes together",
+		`{"op":"add","pointer":"/settings/x","value":1,"why":"y"}`: `give {title, why, edits: [{op, pointer, value?}, ...]}`,
+	} {
+		_, err := parsePropose([]byte(in))
+		var oe *extension.OperationError
+		switch {
+		case want == "" && err == nil:
+		case want == "" || !errors.As(err, &oe) || !strings.Contains(oe.Code+": "+oe.Message, want):
+			t.Errorf("%.200s: %v, want %q", in, err, want)
+		}
+	}
+}
+
 func TestProbeCode(t *testing.T) {
 	for err, want := range map[error]string{
 		&probeFailure{code: ProbeNeedsInput, reason: "init asked a question"}: ProbeNeedsInput,

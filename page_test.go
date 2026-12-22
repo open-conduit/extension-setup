@@ -36,6 +36,7 @@ func TestConversation(t *testing.T) {
 		ev(9, TypeChecks, SchemaChecks, Checks{Source: RoleOperator, Valid: true, Approved: 2}),
 		ev(10, TypeApplied, SchemaApplied, Applied{Generation: "2", Changes: []string{"c1", "c2"}}),
 		ev(11, TypeStart, SchemaStart, Start{Model: "sonnet"}),
+		ev(14, TypeProposal, SchemaProposal, Proposal{Change: "c2", Title: "Let the Slack agent open PRs", Edits: []ProposalEdit{{Op: OpAdd, Pointer: "/x"}, {Op: OpAdd, Pointer: "/y"}}}),
 		ev(12, TypeMessage, SchemaMessage, Message{Role: RoleAgent}),
 		ev(13, TypeChecks, SchemaChecks, Checks{Source: RoleAgent, Diagnostics: []inproc.ConfigDiagnostic{
 			{Path: "/secrets/github", Code: "policy_denied", Message: "the daemon's policy does not allow the secret scheme keyring; use one of: aws-sm"},
@@ -56,6 +57,7 @@ func TestConversation(t *testing.T) {
 		{extension.MessageNote, "Change set", "The assistant validated the approved changes: 2 problems\n" +
 			"- /secrets/github: policy_denied: the daemon's policy does not allow the secret scheme keyring; use one of: aws-sm\n" +
 			"- invalid: no scopes"},
+		{extension.MessageNote, "Change set", "Proposed c2: Let the Slack agent open PRs"},
 	}
 	if len(msgs) != len(want) {
 		t.Fatalf("messages: %+v", msgs)
@@ -89,10 +91,10 @@ func TestConversation(t *testing.T) {
 // approved.
 func TestReview(t *testing.T) {
 	cs := changeSet{BaseGeneration: "1", Changes: []change{
-		{ID: "c1", Op: OpReplace, Pointer: "/scopes/s/name", Before: []byte(`"S"`), Value: []byte(`"T"`), Why: "clearer"},
-		{ID: "c2", Op: OpAdd, Pointer: "/settings/x", Value: []byte(`1`)},
-		{ID: "c3", Op: OpRemove, Pointer: "/scopes/old", Before: []byte(`{}`), Diagnostics: []inproc.ConfigDiagnostic{{Path: "/scopes/old", Code: "in_use", Message: "a route uses it"}}},
-		{ID: "c4", Op: OpAdd, Pointer: "/settings/y", Value: []byte(`2`)},
+		{ID: "c1", Title: "Rename S to T", Edits: []edit{{Op: OpReplace, Pointer: "/scopes/s/name", Before: []byte(`"S"`), Value: []byte(`"T"`)}}, Why: "clearer"},
+		{ID: "c2", Title: "Two settings", Edits: []edit{{Op: OpAdd, Pointer: "/settings/x", Value: []byte(`1`)}, {Op: OpRemove, Pointer: "/settings/z", Before: []byte(`3`)}}},
+		{ID: "c3", Edits: []edit{{Op: OpRemove, Pointer: "/scopes/old", Before: []byte(`{}`)}}, Diagnostics: []inproc.ConfigDiagnostic{{Path: "/scopes/old", Code: "in_use", Message: "a route uses it"}}},
+		{ID: "c4", Edits: []edit{{Op: OpAdd, Pointer: "/settings/y", Value: []byte(`2`)}}},
 	}}
 	st := map[string]string{"c1": StateProposed, "c2": StateApproved, "c3": StateProposed, "c4": StateRejected}
 	r := review(cs, st, true)
@@ -100,10 +102,11 @@ func TestReview(t *testing.T) {
 		t.Fatalf("review: %+v", r)
 	}
 	c1, c2, c3, c4 := r.Changes[0], r.Changes[1], r.Changes[2], r.Changes[3]
-	if c1.Approve != "approve_c1" || c1.Reject != "reject_c1" || string(c1.Before) != `"S"` || string(c1.After) != `"T"` || c1.Why != "clearer" {
+	if c1.Approve != "approve_c1" || c1.Reject != "reject_c1" || string(c1.Before) != `"S"` || string(c1.After) != `"T"` || c1.Why != "clearer" || c1.Title != "Rename S to T" || c1.Edits != nil {
 		t.Errorf("c1: %+v", c1)
 	}
-	if c2.Approve != "" || c2.Reject != "reject_c2" || c2.State != StateApproved {
+	if c2.Approve != "" || c2.Reject != "reject_c2" || c2.State != StateApproved || c2.Title != "Two settings" || c2.Op != "" || c2.Pointer != "" || len(c2.Edits) != 2 ||
+		string(c2.Edits[0].After) != "1" || c2.Edits[1].Op != OpRemove || string(c2.Edits[1].Before) != "3" || c2.Edits[1].After != nil {
 		t.Errorf("c2: %+v", c2)
 	}
 	if c3.After != nil || len(c3.Problems) != 1 || c3.Problems[0] != "/scopes/old: in_use: a route uses it" {

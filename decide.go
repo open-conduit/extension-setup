@@ -229,9 +229,15 @@ func review(cs changeSet, st map[string]string, live bool) extension.Candidate {
 	out := extension.Candidate{BaseGeneration: cs.BaseGeneration}
 	pending, approved := 0, 0
 	for _, c := range cs.Changes {
-		x := extension.CandidateChange{ID: c.ID, Op: c.Op, Pointer: c.Pointer, State: st[c.ID], Why: c.Why, Before: c.Before}
-		if c.Op != OpRemove {
-			x.After = c.Value
+		x := extension.CandidateChange{ID: c.ID, State: st[c.ID], Title: c.Title, Why: c.Why}
+		var edits []extension.CandidateEdit
+		for _, e := range c.Edits {
+			edits = append(edits, extension.CandidateEdit{Op: e.Op, Pointer: e.Pointer, Before: e.Before, After: e.Value})
+		}
+		if len(edits) == 1 {
+			x.Op, x.Pointer, x.Before, x.After = edits[0].Op, edits[0].Pointer, edits[0].Before, edits[0].After
+		} else {
+			x.Edits = edits
 		}
 		for _, d := range c.Diagnostics {
 			x.Problems = append(x.Problems, d.Path+": "+d.Code+": "+d.Message)
