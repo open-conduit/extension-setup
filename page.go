@@ -120,9 +120,9 @@ func grantLabels(names []string, offered []domain.BindingGrant) []string {
 }
 
 // Conversation is a session's Events as messages, in the order they were
-// accepted: what each side said, the agent's questions with the answers
-// given, and a note for each probe and change set Event. Only the latest
-// extension.MaxPanelMessages are kept.
+// accepted: the request it started with, what each side said, the agent's
+// questions with the answers given, and a note for each probe and change
+// set Event. Only the latest extension.MaxPanelMessages are kept.
 func Conversation(events []domain.AcceptedEvent) []extension.PanelMessage {
 	slices.SortStableFunc(events, func(a, b domain.AcceptedEvent) int {
 		switch {
@@ -139,6 +139,12 @@ func Conversation(events []domain.AcceptedEvent) []extension.PanelMessage {
 		e := ae.Event
 		m := extension.PanelMessage{At: e.OccurredAt}
 		switch e.Type {
+		case TypeStart:
+			var s Start
+			if json.Unmarshal(e.Data.Data, &s) != nil || strings.TrimSpace(s.Opening) == "" {
+				continue
+			}
+			m.From, m.Text = extension.MessageOperator, s.Opening
 		case TypeMessage:
 			var x Message
 			if json.Unmarshal(e.Data.Data, &x) != nil || strings.TrimSpace(x.Text) == "" {

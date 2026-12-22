@@ -87,6 +87,11 @@ type Start struct {
 	// Grants are the setup binding's grants the operator turned on for this
 	// session, such as a shell; the session's Work takes them.
 	Grants []string `json:"grants,omitempty"`
+	// Opening is what the operator asked for when they started the session,
+	// in their own words; empty when they said nothing. It is text in the
+	// JSON because an executor that doesn't ask the package to render its
+	// Events (chat-completions) shows that field whole and clips the rest.
+	Opening string `json:"text,omitempty"`
 }
 
 // Message is a setup.message Event's data.
