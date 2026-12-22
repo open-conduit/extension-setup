@@ -37,6 +37,7 @@ func TestConversation(t *testing.T) {
 		ev(10, TypeApplied, SchemaApplied, Applied{Generation: "2", Changes: []string{"c1", "c2"}}),
 		ev(11, TypeStart, SchemaStart, Start{Model: "sonnet"}),
 		ev(14, TypeProposal, SchemaProposal, Proposal{Change: "c2", Title: "Let the Slack agent open PRs", Edits: []ProposalEdit{{Op: OpAdd, Pointer: "/x"}, {Op: OpAdd, Pointer: "/y"}}}),
+		ev(0, TypeStart, SchemaStart, Start{Opening: "Let the Slack agent open PRs."}),
 		ev(12, TypeMessage, SchemaMessage, Message{Role: RoleAgent}),
 		ev(13, TypeChecks, SchemaChecks, Checks{Source: RoleAgent, Diagnostics: []inproc.ConfigDiagnostic{
 			{Path: "/secrets/github", Code: "policy_denied", Message: "the daemon's policy does not allow the secret scheme keyring; use one of: aws-sm"},
@@ -44,6 +45,7 @@ func TestConversation(t *testing.T) {
 		}}),
 	})
 	want := []struct{ from, label, text string }{
+		{extension.MessageOperator, "", "Let the Slack agent open PRs."},
 		{extension.MessageAgent, "Assistant", "Claude Code is **signed in**."},
 		{extension.MessageOperator, "", "hello\nthere\nnow"},
 		{extension.MessageNote, "Probe", "The assistant ran gh auth status: which logins you have"},
@@ -67,7 +69,7 @@ func TestConversation(t *testing.T) {
 			t.Errorf("message %d: %+v, want %+v", i, m, w)
 		}
 	}
-	if q := msgs[3]; strings.Join(q.Choices, ",") != "open-conduit,dotfiles" || q.Chosen != "dotfiles" {
+	if q := msgs[4]; strings.Join(q.Choices, ",") != "open-conduit,dotfiles" || q.Chosen != "dotfiles" {
 		t.Errorf("question: %+v", q)
 	}
 	p := extension.Panel{ID: PanelConversation, Title: "Conversation", Sections: []extension.PanelSection{{Messages: msgs}}}

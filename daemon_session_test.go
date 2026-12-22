@@ -23,9 +23,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	setup "github.com/open-conduit/extension-setup"
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensiontest"
 )
 
@@ -420,6 +422,51 @@ func TestDaemonChatSetupSession(t *testing.T) {
 	}
 	if strings.Contains(d.Log(), key) {
 		t.Error("the key is in the daemon log")
+	}
+}
+
+// TestDaemonStartWithARequest: the start action offers an opening message,
+// and one of as many characters as the host allows, in a script whose
+// characters take three bytes each, starts a session. It is in the session's
+// context, the first request to the model and the conversation, as the
+// operator's first message.
+func TestDaemonStartWithARequest(t *testing.T) {
+	chat := newFakeChat(t, chatCall("c1", "declare_outcome", `{"kind":"completed","summary":"done"}`))
+	d := chatDaemon(t, chat, "sk-setup-request")
+	c := d.Client()
+	ctx := context.Background()
+	scope := client.ActionTarget{ScopeID: "setup"}
+	acts, err := c.Actions(ctx, scope)
+	if err != nil || !slices.ContainsFunc(acts, func(a client.Action) bool {
+		return a.Provider == "setup" && a.ID == "start" && a.Opening == "What do you want to set up?"
+	}) {
+		t.Fatalf("start asks for no opening message: %+v %v", acts, err)
+	}
+	const lead = "让 Slack 助手在 acme/web 中提交代码"
+	opening := lead + strings.Repeat("请", extension.MaxActionOpening-utf8.RuneCountInString(lead))
+	res, err := c.InvokeActionOpening(ctx, scope, "setup", "start", "fake-b", opening, "start")
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	session := client.ActionTarget{WorkID: res.Event.RoutedWorkID}
+	var w client.Work
+	d.Until("the session finished", 30*time.Second, func() bool {
+		w, _ = c.Work(ctx, session.WorkID)
+		return w.State == "completed"
+	})
+	var started setup.Session
+	if w.Context == nil || json.Unmarshal(w.Context.Data, &started) != nil || started.Opening != opening || started.Model != "fake-b" {
+		t.Fatalf("the session's context: %+v", w.Context)
+	}
+	if got := chat.requests(); len(got) != 1 || !strings.Contains(got[0].Messages, opening) {
+		t.Fatalf("the request didn't reach the first turn whole: %d requests", len(got))
+	}
+	panels, err := c.Panels(ctx, session)
+	if err != nil || len(panels) != 2 {
+		t.Fatalf("panels: %+v %v", panels, err)
+	}
+	if m := panels[0].Sections[0].Messages; len(m) != 1 || m[0].From != "operator" || !strings.HasPrefix(m[0].Text, lead) {
+		t.Fatalf("the conversation: %s", mustJSONString(m))
 	}
 }
 
