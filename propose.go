@@ -13,8 +13,12 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// maxValue bounds a proposed value.
-const maxValue = 64 << 10
+// Limits on one change: its values together, its edits and its title.
+const (
+	maxValue = 64 << 10
+	maxEdits = 50
+	maxTitle = 200
+)
 
 // accept records an Event of the extension's own family on the calling
 // session, with no key, so it never routes back to it.
@@ -26,14 +30,45 @@ func (t *Tools) accept(tx storage.Tx, a extension.Authority, typ, schema, id str
 
 func parsePropose(data []byte) (proposeInput, error) {
 	var in proposeInput
-	if err := decode(data, &in, "{op, pointer, value?, why}"); err != nil {
+	if err := decode(data, &in, "{title, why, edits: [{op, pointer, value?}, ...]}", map[string]string{"edits": "a list of {op, pointer, value?} objects"}); err != nil {
 		return in, err
 	}
 	var err error
+	if in.Title, err = text(in.Title, maxTitle, "title"); err != nil {
+		return in, err
+	}
+	if strings.ContainsAny(in.Title, "\r\n") {
+		return in, refuse("invalid_input", "title must be one line")
+	}
 	if in.Why, err = text(in.Why, maxContext, "why"); err != nil {
 		return in, err
 	}
-	if err = scanText(in.Why, string(in.Value)); err != nil {
+	if err = scanText(in.Title, in.Why); err != nil {
+		return in, err
+	}
+	if len(in.Edits) == 0 || len(in.Edits) > maxEdits {
+		return in, refuse("invalid_input", "edits is a list of 1 to %d edits, each {op, pointer, value?}", maxEdits)
+	}
+	size := 0
+	for i, e := range in.Edits {
+		if in.Edits[i], err = parseEdit(e); err != nil {
+			var oe *extension.OperationError
+			if errors.As(err, &oe) && len(in.Edits) > 1 {
+				return in, refuse(oe.Code, "edit %d: %s", i+1, oe.Message)
+			}
+			return in, err
+		}
+		size += len(e.Value)
+	}
+	if size > maxValue {
+		return in, refuse("invalid_input", "a change's values may hold at most %d bytes together", maxValue)
+	}
+	return in, nil
+}
+
+// parseEdit checks one edit of a proposal.
+func parseEdit(in editInput) (editInput, error) {
+	if err := scanText(string(in.Value)); err != nil {
 		return in, err
 	}
 	if !strings.HasPrefix(in.Pointer, "/") || len(in.Pointer) > 512 || strings.ContainsAny(in.Pointer, "\r\n") {
@@ -44,7 +79,7 @@ func parsePropose(data []byte) (proposeInput, error) {
 		if len(in.Value) == 0 || len(in.Value) > maxValue || !json.Valid(in.Value) {
 			return in, refuse("invalid_input", "%s needs a JSON value of at most %d bytes", in.Op, maxValue)
 		}
-		if err = checkReferences(in.Pointer, in.Value); err != nil {
+		if err := checkReferences(in.Pointer, in.Value); err != nil {
 			return in, err
 		}
 		in.Value = compact(in.Value)
@@ -58,11 +93,12 @@ func parsePropose(data []byte) (proposeInput, error) {
 	return in, nil
 }
 
-// propose adds a proposed change to the session's change set. Its before
-// is what the candidate (the base plus the approved changes) has at the
-// pointer; the candidate plus this change is validated and the diagnostics
+// propose adds a proposed change to the session's change set. Its edits are
+// made in order to the candidate (the base plus the approved changes), each
+// one's before being what it found at its pointer. If one can't be made the
+// change is refused whole. The result is validated once and the diagnostics
 // attached. A change that doesn't validate on its own is still recorded,
-// since a scope and its binding may come in two proposals.
+// since it may need another the operator hasn't approved yet.
 func (t *Tools) propose(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
 	input, err := parsePropose(in.Data)
 	if err != nil {
@@ -92,28 +128,34 @@ func (t *Tools) propose(ctx context.Context, a extension.Authority, in domain.Pa
 				return nil
 			}
 		}
-		if inFolder(cs, input.Pointer) {
-			return refuse("in_folder", "that scope comes from an included folder, whose text is in another file; ask the operator to change it there")
+		edits := make([]edit, len(input.Edits))
+		for i, e := range input.Edits {
+			if inFolder(cs, e.Pointer) {
+				return refuse("in_folder", "the scope at %s comes from an included folder, whose text is in another file; ask the operator to change it there", e.Pointer)
+			}
+			edits[i] = edit{Op: e.Op, Pointer: e.Pointer, Value: e.Value}
 		}
 		st, err := states(tx, w, cs)
 		if err != nil {
 			return err
 		}
 		cand, _, _ := candidate(ctx, t.o.Config, cs, st)
-		e, err := t.o.Config.Edit(ctx, cand.Handle, input.Op, input.Pointer, input.Value)
+		made, befores, err := makeEdits(ctx, t.o.Config, cand.Handle, edits)
 		if errors.Is(err, inproc.ErrConfigHandle) {
 			return refuse("unavailable", "the configuration moved meanwhile; propose again")
 		}
 		if err != nil {
-			return refuse("invalid_pointer", "%s", err.Error())
+			return refuse("invalid_pointer", "%s; nothing was proposed", err.Error())
 		}
-		before := e.Before
+		for i := range edits {
+			edits[i].Before = befores[i]
+		}
 		latest, err := tx.LatestSequence()
 		if err != nil {
 			return err
 		}
-		c = change{ID: nextChangeID(cs), Request: req, Op: input.Op, Pointer: input.Pointer, Value: input.Value, Before: compact(before), Why: input.Why, Since: latest}
-		handle, count = e.Handle, len(cs.Changes)
+		c = change{ID: nextChangeID(cs), Request: req, Title: input.Title, Edits: edits, Why: input.Why, Since: latest}
+		handle, count = made.Handle, len(cs.Changes)
 		return nil
 	}); err != nil {
 		return domain.Payload{}, err
@@ -140,8 +182,7 @@ func (t *Tools) propose(ctx context.Context, a extension.Authority, in domain.Pa
 			if err = saveChangeSet(tx, w.ID, cs); err != nil {
 				return err
 			}
-			return t.accept(tx, a, TypeProposal, SchemaProposal, req, Proposal{Change: c.ID, Op: c.Op, Pointer: c.Pointer,
-				Before: redact(c.Pointer, c.Before), After: redact(c.Pointer, c.Value), Why: c.Why, Diagnostics: c.Diagnostics})
+			return t.accept(tx, a, TypeProposal, SchemaProposal, req, Proposal{Change: c.ID, Title: c.Title, Edits: c.redacted(), Why: c.Why, Diagnostics: c.Diagnostics})
 		}); err != nil {
 			return domain.Payload{}, err
 		}

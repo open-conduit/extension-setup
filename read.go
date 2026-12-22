@@ -1,10 +1,10 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -70,8 +70,12 @@ func outline(doc map[string]any) Outline {
 // touched are the scopes and connections a change set's changes reach.
 func touched(cs changeSet) (scopes, connections map[string]bool) {
 	scopes, connections = map[string]bool{}, map[string]bool{}
+	var edits []edit
 	for _, c := range cs.Changes {
-		parts := strings.Split(c.Pointer, "/")
+		edits = append(edits, c.Edits...)
+	}
+	for _, e := range edits {
+		parts := strings.Split(e.Pointer, "/")
 		if len(parts) < 2 {
 			continue
 		}
@@ -84,7 +88,7 @@ func touched(cs changeSet) (scopes, connections map[string]bool) {
 			var v struct {
 				ID string `json:"id"`
 			}
-			_ = json.Unmarshal(c.Value, &v)
+			_ = json.Unmarshal(e.Value, &v)
 			id = v.ID
 		}
 		switch parts[1] {
@@ -97,12 +101,56 @@ func touched(cs changeSet) (scopes, connections map[string]bool) {
 	return scopes, connections
 }
 
+// parseRead reads setup.read's input; no input at all names nothing.
+func parseRead(data []byte) (readInput, error) {
+	var in readInput
+	if len(bytes.TrimSpace(data)) == 0 {
+		return in, nil
+	}
+	err := decode(data, &in, "{scopes?, connections?}, each a list of IDs")
+	return in, err
+}
+
+// inFull are the scopes and connections of doc to show in full, by
+// "scopes/ID" and "connections/ID", redacted: those the call names and those
+// cs touches. An ID the call names that doc doesn't have is refused, not as
+// not_found, which the host reads as its own and answers with a 403.
+func inFull(doc map[string]any, cs changeSet, in readInput) (map[string]json.RawMessage, error) {
+	scopes, connections := touched(cs)
+	full := map[string]json.RawMessage{}
+	for _, k := range []struct {
+		kind, one string
+		touched   map[string]bool
+		named     []string
+	}{{"scopes", "scope", scopes, in.Scopes}, {"connections", "connection", connections, in.Connections}} {
+		ids := []string{}
+		items, _ := doc[k.kind].([]any)
+		for _, it := range items {
+			m, _ := it.(map[string]any)
+			id, _ := m["id"].(string)
+			ids = append(ids, id)
+			if k.touched[id] || slices.Contains(k.named, id) {
+				b, _ := json.Marshal(m)
+				full[k.kind+"/"+id] = redact("/"+k.kind+"/-", b)
+			}
+		}
+		for _, id := range k.named {
+			if !slices.Contains(ids, id) {
+				return nil, refuse("unknown_"+k.one, "no %s %q in the configuration with the approved changes; its %s are: %s", k.one, id, k.kind, strings.Join(ids, ", "))
+			}
+		}
+	}
+	return full, nil
+}
+
 // read returns what a session may read of the configuration: the outline of
 // the candidate (the base plus the approved changes), its settings, and in
-// full the scopes and connections the change set touches, each redacted
-// (secret_refs values become [redacted]). Nothing else of the config.
+// full the scopes and connections the call names or the change set touches,
+// each redacted (secret_refs values become [redacted]). Nothing else of the
+// config.
 func (t *Tools) read(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
-	if err := noArguments(OpRead, in.Data); err != nil {
+	input, err := parseRead(in.Data)
+	if err != nil {
 		return domain.Payload{}, err
 	}
 	base, err := t.o.Config.Base(ctx)
@@ -134,40 +182,21 @@ func (t *Tools) read(ctx context.Context, a extension.Authority, in domain.Paylo
 	if json.Unmarshal(text, &doc) != nil {
 		return domain.Payload{}, refuse("unavailable", "the configuration can't be read now")
 	}
-	scopes, connections := touched(cs)
-	full := map[string]json.RawMessage{}
-	for _, kind := range []string{"scopes", "connections"} {
-		items, _ := doc[kind].([]any)
-		for _, it := range items {
-			m, _ := it.(map[string]any)
-			id, _ := m["id"].(string)
-			if (kind == "scopes" && scopes[id]) || (kind == "connections" && connections[id]) {
-				b, _ := json.Marshal(m)
-				full[kind+"/"+id] = redact("/"+kind+"/-", b)
-			}
-		}
+	full, err := inFull(doc, cs, input)
+	if err != nil {
+		return domain.Payload{}, err
 	}
 	changes := []map[string]any{}
 	for _, c := range cs.Changes {
-		changes = append(changes, map[string]any{"change": c.ID, "op": c.Op, "pointer": c.Pointer, "state": st[c.ID],
-			"before": redact(c.Pointer, c.Before), "after": redact(c.Pointer, c.Value)})
+		changes = append(changes, map[string]any{"change": c.ID, "title": c.Title, "state": st[c.ID], "edits": c.redacted()})
 	}
 	settings, _ := json.Marshal(doc["settings"])
 	out := map[string]any{"generation": cs.BaseGeneration, "outline": outline(doc), "settings": json.RawMessage(settings), "changes": changes,
-		"note": "this is the configuration with the approved changes; scopes and connections your changes touch are shown in full, reference text redacted"}
+		"note": "this is the configuration with the approved changes; the scopes and connections you name, and those your changes touch, are shown in full, reference text redacted. Read a scope in full before you propose a change to it"}
 	out["session"] = sessionInfo(doc, w)
 	out["probes"] = probeInfos(t.probes(ctx, a.ScopeID))
 	if len(full) > 0 {
-		keys := make([]string, 0, len(full))
-		for k := range full {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		ordered := map[string]json.RawMessage{}
-		for _, k := range keys {
-			ordered[k] = full[k]
-		}
-		out["full"] = ordered
+		out["full"] = full
 	}
 	if looksLikeSecret(out) {
 		return domain.Payload{}, refuse("looks_like_secret", "the configuration holds text that looks like a secret; ask the operator to replace it with a reference")

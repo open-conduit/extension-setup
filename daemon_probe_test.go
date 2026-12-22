@@ -73,7 +73,7 @@ func TestDaemonChatProbeHelp(t *testing.T) {
 
 	for call, want := range map[string][]string{
 		"p1": {"args must be an object whose values are all strings", "not a list", "setup.fs.list takes dir (required)"},
-		"r1": {"setup.read takes no arguments"},
+		"r1": {`there is no field "args"`, "give {scopes?, connections?}"},
 		"p2": {`no argument "folder"`, "setup.fs.list takes dir (required)", "depth"},
 		"p3": {`"code":"invalid_input"`, "under the home directory"},
 	} {
