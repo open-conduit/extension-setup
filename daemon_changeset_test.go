@@ -39,6 +39,7 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 			propose("literal", "add", "/scopes/setup/secret_refs/token", "ghp_notareference", "the token"),
 			propose("c3", "add", "/scopes/setup/secret_refs/token", "keyring:github-token", "the token, by reference"),
 			{Operation: "setup.withdraw", RequestID: "w3", Input: map[string]any{"change": "c3", "reason": "not needed yet"}},
+			{Operation: "setup.withdraw", RequestID: "w9", Input: map[string]any{"change": "c9", "reason": "no such change"}},
 			propose("c4", "add", "/scopes/setup/secret_refs/token", "keyring:github-token", "the token, by reference"),
 			{Operation: "setup.validate", RequestID: "v1", Input: map[string]any{}},
 			{Operation: "setup.probe", RequestID: "p1", Input: map[string]any{"probe": "setup.tools", "why": "which tools are here"}},
@@ -80,6 +81,11 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	}
 	if r := result["literal"]; !r.IsError || !strings.Contains(r.Text, "not_a_reference") {
 		t.Fatalf("a literal secret was not refused: %+v", r)
+	}
+	// The refusal reaches the agent with its message: a code the protocol
+	// reserves, such as not_found, would lose it.
+	if r := result["w9"]; !r.IsError || !strings.Contains(r.Text, "unknown_change") || !strings.Contains(r.Text, `no change "c9" in this session`) {
+		t.Errorf("withdrawing an unknown change: %+v", r)
 	}
 	// Probes, the read and the trace, each through the toolbelt: an unknown
 	// probe and text with a token's shape are refused.
