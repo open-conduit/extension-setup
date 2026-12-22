@@ -30,8 +30,12 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 		return extensiontest.Call{Operation: "setup.propose", RequestID: id, Input: map[string]any{"op": op, "pointer": pointer, "value": value, "why": why}}
 	}
 	// The first turn proposes, validates and probes, asks whether to go
-	// on, then holds until the test releases it (so its token is live);
-	// the next keeps what it was resumed with and finishes.
+	// on, then holds until the test releases it (so its token is live).
+	// The rejection, the approval and the apply each wake the question,
+	// and the agent asks again; the answer finishes.
+	goOn := func(id string) extensiontest.Call {
+		return extensiontest.Call{Operation: "setup.ask", RequestID: id, Input: map[string]any{"question": "Shall I go on?", "choices": []string{"yes", "no"}}}
+	}
 	claude, err := extensiontest.FakeClaude(fake,
 		extensiontest.Turn{State: "help", Barrier: release, Calls: []extensiontest.Call{
 			propose("c1", "replace", "/scopes/setup/name", "Set up", "a clearer name"),
@@ -47,8 +51,11 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 			{Operation: "setup.say", RequestID: "leak", Input: map[string]any{"text": "your token is ghp_abcdefghijklmnopqrstuvwxyz0123456789"}},
 			{Operation: "setup.trace", RequestID: "t1", Input: map[string]any{"scope": "setup", "sample": "setup/session-started", "why": "would a session start"}},
 			{Operation: "setup.trace", RequestID: "t2", Input: map[string]any{"scope": "nowhere", "why": "no such scope"}},
-			{Operation: "setup.ask", RequestID: "go-on", Input: map[string]any{"question": "Shall I go on?", "choices": []string{"yes", "no"}}},
+			goOn("go-on"),
 		}},
+		extensiontest.Turn{State: "help", Calls: []extensiontest.Call{goOn("go-on-2")}},
+		extensiontest.Turn{State: "help", Calls: []extensiontest.Call{goOn("go-on-3")}},
+		extensiontest.Turn{State: "help", Calls: []extensiontest.Call{goOn("go-on-4")}},
 		extensiontest.Turn{State: "finished"},
 	)
 	if err != nil {
@@ -194,9 +201,13 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	if _, ok := actions()["approve_c3"]; ok {
 		t.Fatal("a withdrawn change can be approved")
 	}
+	parked := func(turns int) func() bool {
+		return func() bool { return len(claude.Turns()) == turns && work().State == "waiting" }
+	}
 	if _, err = c.InvokeAction(ctx, session, "setup", "reject_c4", "not until the secret is stored", "reject-c4"); err != nil {
 		t.Fatalf("reject: %v", err)
 	}
+	d.Until("the rejection woke the question, which the agent asked again", 30*time.Second, parked(2))
 	all := ""
 	for id, a := range actions() {
 		if strings.HasPrefix(id, "approve_all_") {
@@ -212,6 +223,7 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	if _, err = c.InvokeAction(ctx, session, "setup", all, "", "all"); err != nil {
 		t.Fatalf("approve all: %v", err)
 	}
+	d.Until("the approval woke the question, which the agent asked again", 30*time.Second, parked(3))
 	if _, err = c.InvokeAction(ctx, session, "setup", "validate", "", "validate"); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
@@ -240,6 +252,7 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	if a := events("setup.applied")[0]; !strings.Contains(string(a.Data.Data), `"generation":"2"`) || !strings.Contains(string(a.Data.Data), `"changes":["c1","c2"]`) {
 		t.Fatalf("applied: %s", a.Data.Data)
 	}
+	d.Until("the apply woke the question, which the agent asked again", 30*time.Second, parked(4))
 	if _, ok := actions()["validate"]; ok {
 		t.Fatal("validate is still offered with nothing approved left to apply")
 	}
@@ -250,7 +263,10 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 		t.Fatalf("answer: %v", err)
 	}
 	d.Until("the session finished", 30*time.Second, func() bool { return work().State == "completed" })
-	resumed, _ := claude.Turn(2)
+	var resumed extensiontest.TurnRecord
+	for _, turn := range claude.Turns()[1:] {
+		resumed.Input += turn.Input + "\n"
+	}
 	for _, want := range []string{"rejected c4", "not until the secret is stored", "approved c1, c2", "applied your changes", "Generation 2", "Yes, and raise the slots to 3"} {
 		if !strings.Contains(resumed.Input, want) {
 			t.Errorf("resumed without %q: %s", want, resumed.Input)

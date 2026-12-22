@@ -64,17 +64,23 @@ func setupDaemonConfig(binding map[string]any) []byte {
 // TestDaemonSetupSession drives a setup session through the composed
 // daemon: the operator starts it from the scope on the model they chose,
 // the agent's message and question arrive as typed Events on its Work, a
-// message sent while it is parked waits for the answer, and the answer
-// resumes it with both. The shell the operator turned on is in every turn.
+// message typed instead of an answer resumes it as the reply, and the
+// answer to the question it asks again resumes it once more. The shell the operator turned on is in every turn.
 // An agent with a shell for every session is refused.
 func TestDaemonSetupSession(t *testing.T) {
 	fake := t.TempDir()
-	// The first turn says hello and asks a question; the next keeps what
-	// it was resumed with and finishes.
+	// The first turn says hello and asks a question; the message that
+	// wakes it gets an answer and the question again; the answer to that
+	// finishes.
+	ask := extensiontest.Call{Operation: "setup.ask", RequestID: "repo", Input: map[string]any{"question": "Which repository?", "choices": []string{"octo/widgets", "octo/gadgets"}}}
 	claude, err := extensiontest.FakeClaude(fake,
 		extensiontest.Turn{State: "help", Calls: []extensiontest.Call{
 			{Operation: "setup.say", RequestID: "hello", Input: map[string]any{"text": "Claude Code is installed and signed in."}},
-			{Operation: "setup.ask", RequestID: "repo", Input: map[string]any{"question": "Which repository?", "choices": []string{"octo/widgets", "octo/gadgets"}}},
+			ask,
+		}},
+		extensiontest.Turn{State: "help", Calls: []extensiontest.Call{
+			{Operation: "setup.say", RequestID: "noted", Input: map[string]any{"text": "Noted: the work account."}},
+			{Operation: "setup.ask", RequestID: "repo-again", Input: ask.Input},
 		}},
 		extensiontest.Turn{State: "finished"},
 	)
@@ -182,9 +188,11 @@ func TestDaemonSetupSession(t *testing.T) {
 	if _, err = c.InvokeAction(ctx, session, "setup", "message", "I use the work account.", "msg"); err != nil {
 		t.Fatalf("message: %v", err)
 	}
-	if w := work(); w.State != "waiting" {
-		t.Fatalf("a message woke the question: %s", w.State)
-	}
+	// The message is the reply: it wakes the session, which answers and
+	// asks again.
+	d.Until("the message woke the session, which asked again", 30*time.Second, func() bool {
+		return len(claude.Turns()) == 2 && work().State == "waiting" && ids(session) == "answer,message"
+	})
 	// Choices are suggestions, so only a blank answer is refused.
 	if _, err = c.InvokeAction(ctx, session, "setup", "answer", "   ", "bad"); err == nil || !strings.Contains(err.Error(), "invalid_input") {
 		t.Fatalf("invalid answer: %v", err)
@@ -194,11 +202,14 @@ func TestDaemonSetupSession(t *testing.T) {
 	}
 	d.Until("the session finished", 30*time.Second, func() bool { return work().State == "completed" })
 	turns := claude.Turns()
-	if len(turns) != 2 {
+	if len(turns) != 3 {
 		t.Fatalf("turns: %+v", turns)
 	}
-	if resumed := turns[1].Input; !strings.Contains(resumed, "answered your question") || !strings.Contains(resumed, "octo/gadgets") || !strings.Contains(resumed, "work account") {
-		t.Fatalf("resumed with: %s", resumed)
+	if resumed := turns[1].Input; !strings.Contains(resumed, "The operator says") || !strings.Contains(resumed, "work account") {
+		t.Fatalf("resumed by the message with: %s", resumed)
+	}
+	if resumed := turns[2].Input; !strings.Contains(resumed, "answered your question") || !strings.Contains(resumed, "octo/gadgets") || strings.Contains(resumed, "work account") {
+		t.Fatalf("resumed by the answer with: %s", resumed)
 	}
 	for _, turn := range turns {
 		if line := strings.Join(turn.Args, " "); !strings.Contains(line, "--model sonnet") || !strings.Contains(line, " --tools Bash") {

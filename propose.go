@@ -147,7 +147,7 @@ func (t *Tools) propose(ctx context.Context, a extension.Authority, in domain.Pa
 		}
 	}
 	out := map[string]any{"change": c.ID, "state": StateProposed, "valid": len(c.Diagnostics) == 0,
-		"next": "the operator approves or rejects it in the Setup page; you'll hear their decision"}
+		"next": "the operator approves or rejects it in the Setup page; once you've proposed what you mean to, call setup.await_apply and end your turn: their decision, apply or message resumes you"}
 	if len(c.Diagnostics) > 0 {
 		out["diagnostics"] = c.Diagnostics
 	}
@@ -282,7 +282,7 @@ func (t *Tools) validate(ctx context.Context, a extension.Authority, in domain.P
 		out["diagnostics"] = c.Diagnostics
 	}
 	if c.Valid && c.Approved > 0 {
-		out["next"] = "ask the operator to review and apply the approved changes in the Setup page; setup.applied tells you when they have"
+		out["next"] = "ask the operator to review and apply the approved changes in the Setup page, then call setup.await_apply and end your turn: it resumes you when they apply, or reject a change, or write to you instead"
 	}
 	return payload(SchemaTool, out), nil
 }

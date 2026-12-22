@@ -223,7 +223,7 @@ func RenderEvent(e domain.Event) (string, bool) {
 		if s.Model != "" {
 			out += " (on " + s.Model + ")"
 		}
-		out += "\nSpeak to them with `" + OpSay + "` and ask with `" + OpAsk + "`: they see nothing else you write. Look around with `" + OpProbe + "` and `" + OpRead + "`, and change the config only by proposing with `" + OpPropose + "`: they approve and apply."
+		out += "\nSpeak to them with `" + OpSay + "` and ask with `" + OpAsk + "`: they see nothing else you write. Look around with `" + OpProbe + "` and `" + OpRead + "`, and change the config only by proposing with `" + OpPropose + "`: they approve and apply. Wait for that with `" + OpAwaitApply + "`, never a bare wait, so anything they say reaches you."
 		if len(s.Grants) > 0 {
 			out += "\nThey turned on: " + strings.Join(s.Grants, ", ") + ". Even with a shell, change the config only by proposing."
 		} else {
