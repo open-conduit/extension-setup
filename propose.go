@@ -183,7 +183,7 @@ func (t *Tools) withdraw(ctx context.Context, a extension.Authority, in domain.P
 			}
 		}
 		if i < 0 {
-			return refuse("not_found", "no change %q in this session", input.Change)
+			return refuse("unknown_change", "no change %q in this session", input.Change)
 		}
 		st, err := states(tx, w, cs)
 		if err != nil {
