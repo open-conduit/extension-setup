@@ -188,7 +188,7 @@ func (t *Tools) propose(ctx context.Context, a extension.Authority, in domain.Pa
 		}
 	}
 	out := map[string]any{"change": c.ID, "state": StateProposed, "valid": len(c.Diagnostics) == 0,
-		"next": "the operator approves or rejects it in the Setup page; once you've proposed what you mean to, call setup.await_apply and end your turn: their decision, apply or message resumes you"}
+		"next": "the operator approves or rejects it, and applies what they approved, in the conversation; once you've proposed what you mean to, call setup.await_apply and end your turn: their apply, a rejection, a validation or a message resumes you. An approval alone doesn't: setup.read shows what is approved"}
 	if len(c.Diagnostics) > 0 {
 		out["diagnostics"] = c.Diagnostics
 	}
@@ -328,7 +328,7 @@ func (t *Tools) validate(ctx context.Context, a extension.Authority, in domain.P
 		out["diagnostics"] = c.Diagnostics
 	}
 	if c.Valid && c.Approved > 0 {
-		out["next"] = "ask the operator to review and apply the approved changes in the Setup page, then call setup.await_apply and end your turn: it resumes you when they apply, or reject a change, or write to you instead"
+		out["next"] = "ask the operator to apply the approved changes in the conversation, then call setup.await_apply and end your turn: it resumes you when they apply, or reject a change, validate or write to you instead"
 	}
 	return payload(SchemaTool, out), nil
 }

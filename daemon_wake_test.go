@@ -131,3 +131,50 @@ func TestDaemonApplyWaitWakesOnMessageAndRejection(t *testing.T) {
 		t.Fatalf("a wait for the apply once every change is rejected: %+v", r)
 	}
 }
+
+// TestDaemonBareWait: a session parked with core's wait, on setup.applied
+// alone, still answers a message. An approval starts no turn, there or in
+// the turn's input after it, and the apply that follows starts one.
+func TestDaemonBareWait(t *testing.T) {
+	wait := func(id string) extensiontest.Call {
+		return extensiontest.Call{Operation: "wait", RequestID: id, Input: map[string]any{"match": map[string]any{"types": []string{"setup.applied"}}}}
+	}
+	d, claude, session, settled := wakeSession(t,
+		extensiontest.Turn{State: "review", Calls: []extensiontest.Call{proposeCall("c1", "/settings/reconcile_seconds", 600), wait("wait-1")}},
+		extensiontest.Turn{State: "review", Calls: []extensiontest.Call{wait("wait-2")}},
+		extensiontest.Turn{State: "finished"},
+	)
+	d.Until("the agent parked on a bare wait", 30*time.Second, func() bool { return len(claude.Turns()) == 1 && settled() })
+	first, _ := claude.Turn(1)
+	if r := first.Results[1]; r.IsError {
+		t.Fatalf("the bare wait: %+v", r)
+	}
+	if in := wakes(t, d, claude, session, settled, 2, "message", "are you there?"); !strings.Contains(in, "are you there?") {
+		t.Fatalf("the message resumed the bare wait with: %s", in)
+	}
+
+	c, ctx := d.Client(), context.Background()
+	if _, err := c.InvokeAction(ctx, session, "setup", "approve_c1", "", "approve"); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	// Input an Event queues is queued by the time the action returns.
+	if w, err := c.Work(ctx, session.WorkID); err != nil || w.State != "waiting" || w.Inputs == nil || *w.Inputs != 0 || len(claude.Turns()) != 2 {
+		t.Fatalf("the approval reached the agent: %+v after %d turns, %v", w, len(claude.Turns()), err)
+	}
+	cand, err := c.WorkConfigCandidate(ctx, session.WorkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.ApplyConfigText(ctx, []byte(cand.ConfigText), cand.CandidateHash, cand.BaseGeneration, "apply"); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	var third extensiontest.TurnRecord
+	d.Until("the apply woke the session", 30*time.Second, func() bool {
+		var ok bool
+		third, ok = claude.Turn(3)
+		return ok && settled()
+	})
+	if !strings.Contains(third.Input, "applied your changes") || strings.Contains(third.Input, "The operator approved") {
+		t.Fatalf("the turn after the apply: %s", third.Input)
+	}
+}

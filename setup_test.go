@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,6 +66,41 @@ func TestRoute(t *testing.T) {
 		if err != nil || d.Match != c.match || d.Reason == "" {
 			t.Errorf("%s: %+v %v", name, d, err)
 		}
+	}
+}
+
+// TestRouteWakes: what the operator says, a rejection and the apply wake the
+// session from any wait, only a message renews spent retries, and an
+// approval is recorded without becoming input.
+func TestRouteWakes(t *testing.T) {
+	key := SessionKey("setup", "abc")
+	session := &domain.Work{ID: WorkID("setup", "abc"), Kind: WorkKind, ScopeID: "setup", CorrelationKeys: []domain.CorrelationKey{key}}
+	for name, c := range map[string]struct {
+		typ, source string
+		data        domain.Payload
+		wake, renew bool
+		deliver     extension.RouteDelivery
+	}{
+		"a message":              {typ: TypeMessage, wake: true, renew: true},
+		"an answer":              {typ: TypeAnswer, wake: true},
+		"an approval":            {typ: TypeDecision, data: payload(SchemaDecision, Decision{Changes: []string{"c1"}, Decision: StateApproved}), deliver: extension.DeliverNone},
+		"a rejection":            {typ: TypeDecision, data: payload(SchemaDecision, Decision{Changes: []string{"c1"}, Decision: StateRejected}), wake: true},
+		"an unreadable decision": {typ: TypeDecision, wake: true},
+		"a validation":           {typ: TypeChecks},
+		"the apply":              {typ: TypeApplied, source: Type, wake: true},
+	} {
+		if c.source == "" {
+			c.source = extension.ActionSource
+		}
+		d, err := Route{}.Match(context.Background(), routeIn(domain.Event{Type: c.typ, Source: c.source, CorrelationKey: &key, Data: c.data}, session))
+		if err != nil || !d.Match || d.Wake != c.wake || d.Renew != c.renew || d.Deliver != c.deliver {
+			t.Errorf("%s: %+v %v", name, d, err)
+		}
+	}
+	// A wait that listed setup.decision could take an approval the host
+	// hasn't routed yet for its wake.
+	if slices.Contains(askWakes, TypeDecision) || slices.Contains(applyWakes, TypeDecision) {
+		t.Errorf("a wait lists setup.decision: %v %v", askWakes, applyWakes)
 	}
 }
 
