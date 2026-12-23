@@ -14,6 +14,11 @@ import (
 // with the chosen model as the Work's context, and setup.message and
 // setup.answer are more input for the session that owns the key. Nothing
 // the agent emits is taken, so its own words never wake it.
+//
+// What the operator says, a rejection and the apply wake the session from
+// any wait, whatever types the agent chose to wait for. An approval is only
+// recorded on the session: until the apply there is nothing for the agent
+// to do about it, so it starts no turn.
 type Route struct{}
 
 var (
@@ -51,15 +56,19 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	}
 	switch e.Type {
 	case TypeMessage:
-		return extension.RouteDecision{Match: true, Reason: "the operator's message to the session"}, nil
+		return extension.RouteDecision{Match: true, Wake: true, Renew: true, Reason: "the operator's message to the session"}, nil
 	case TypeAnswer:
-		return extension.RouteDecision{Match: true, Reason: "the operator's answer to the session"}, nil
+		return extension.RouteDecision{Match: true, Wake: true, Reason: "the operator's answer to the session"}, nil
 	case TypeDecision:
-		return extension.RouteDecision{Match: true, Reason: "the operator's decision on the session's changes"}, nil
+		var d Decision
+		if e.Data.Schema == SchemaDecision && json.Unmarshal(e.Data.Data, &d) == nil && d.Decision == StateApproved {
+			return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "the operator's approval, recorded on the session; the apply is what wakes it"}, nil
+		}
+		return extension.RouteDecision{Match: true, Wake: true, Reason: "the operator's rejection of a change of the session"}, nil
 	case TypeChecks:
 		return extension.RouteDecision{Match: true, Reason: "the operator's validation of the session's changes"}, nil
 	case TypeApplied:
-		return extension.RouteDecision{Match: true, Reason: "the operator applied the session's changes"}, nil
+		return extension.RouteDecision{Match: true, Wake: true, Reason: "the operator applied the session's changes"}, nil
 	}
 	return extension.Skip("the session has already started"), nil
 }

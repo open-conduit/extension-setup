@@ -37,8 +37,8 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	}
 	// The first turn proposes, validates and probes, asks whether to go
 	// on, then holds until the test releases it (so its token is live).
-	// The rejection, the approval and the apply each wake the question,
-	// and the agent asks again; the answer finishes.
+	// The rejection and the apply each wake the question, and the agent
+	// asks again; the approval doesn't. The answer finishes.
 	goOn := func(id string) extensiontest.Call {
 		return extensiontest.Call{Operation: "setup.ask", RequestID: id, Input: map[string]any{"question": "Shall I go on?", "choices": []string{"yes", "no"}}}
 	}
@@ -66,7 +66,6 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 		}},
 		extensiontest.Turn{State: "help", Calls: []extensiontest.Call{goOn("go-on-2")}},
 		extensiontest.Turn{State: "help", Calls: []extensiontest.Call{goOn("go-on-3")}},
-		extensiontest.Turn{State: "help", Calls: []extensiontest.Call{goOn("go-on-4")}},
 		extensiontest.Turn{State: "finished"},
 	)
 	if err != nil {
@@ -109,6 +108,10 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	}
 	if r := result["c2"]; r.IsError || !strings.Contains(r.Text, "c2") {
 		t.Fatalf("a change of several edits: %+v", r)
+	}
+	// Nothing is approved yet, so the agent is told that instead of a result.
+	if r := result["v1"]; r.IsError || !strings.Contains(r.Text, "nothing is approved yet") || strings.Contains(r.Text, `"valid"`) {
+		t.Errorf("a validation of nothing: %+v", r)
 	}
 	// Probes, the read and the trace, each through the toolbelt: an unknown
 	// probe and text with a token's shape are refused.
@@ -200,8 +203,11 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	// each proposal; core reviews the change set, reference text included,
 	// from the candidate, which has nothing to apply until a change is
 	// approved.
+	if checks := events("setup.checks"); len(checks) != 0 {
+		t.Fatalf("a validation of nothing was recorded: %+v", checks)
+	}
 	panels, err := c.Panels(ctx, session)
-	if err != nil || len(panels) != 2 || panels[0].ID != "conversation" || !strings.Contains(mustJSONString(panels), "Proposed c2: Check for new work every ten minutes") || strings.Contains(mustJSONString(panels), "keyring:") {
+	if err != nil || len(panels) != 2 || panels[0].ID != "conversation" || !strings.Contains(mustJSONString(panels), "Proposed c2: Check for new work every ten minutes") || strings.Contains(mustJSONString(panels), "keyring:") || strings.Contains(mustJSONString(panels), "validated the approved changes") {
 		t.Fatalf("panels: %s %v", mustJSONString(panels), err)
 	}
 	review, err := c.WorkConfigCandidate(ctx, session.WorkID)
@@ -250,12 +256,14 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	if _, err = c.InvokeAction(ctx, session, "setup", all, "", "all"); err != nil {
 		t.Fatalf("approve all: %v", err)
 	}
-	d.Until("the approval woke the question, which the agent asked again", 30*time.Second, parked(3))
+	if w := work(); w.State != "waiting" || w.Inputs == nil || *w.Inputs != 0 || len(claude.Turns()) != 2 {
+		t.Fatalf("the approval reached the agent: %+v after %d turns", w, len(claude.Turns()))
+	}
 	if _, err = c.InvokeAction(ctx, session, "setup", "validate", "", "validate"); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
 	checks := events("setup.checks")
-	if len(checks) != 2 || !strings.Contains(string(checks[1].Data.Data), `"valid":true`) || !strings.Contains(string(checks[1].Data.Data), `"approved":2`) {
+	if len(checks) != 1 || !strings.Contains(string(checks[0].Data.Data), `"valid":true`) || !strings.Contains(string(checks[0].Data.Data), `"approved":2`) {
 		t.Fatalf("checks: %+v", checks)
 	}
 
@@ -279,7 +287,7 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	if a := events("setup.applied")[0]; !strings.Contains(string(a.Data.Data), `"generation":"2"`) || !strings.Contains(string(a.Data.Data), `"changes":["c1","c2"]`) {
 		t.Fatalf("applied: %s", a.Data.Data)
 	}
-	d.Until("the apply woke the question, which the agent asked again", 30*time.Second, parked(4))
+	d.Until("the apply woke the question, which the agent asked again", 30*time.Second, parked(3))
 	if _, ok := actions()["validate"]; ok {
 		t.Fatal("validate is still offered with nothing approved left to apply")
 	}
@@ -294,9 +302,12 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	for _, turn := range claude.Turns()[1:] {
 		resumed.Input += turn.Input + "\n"
 	}
-	for _, want := range []string{"rejected c4", "not until the secret is stored", "approved c1, c2", "applied your changes", "Generation 2", "Yes, and raise the slots to 3"} {
+	for _, want := range []string{"rejected c4", "not until the secret is stored", "applied your changes", "Generation 2", "Yes, and raise the slots to 3"} {
 		if !strings.Contains(resumed.Input, want) {
 			t.Errorf("resumed without %q: %s", want, resumed.Input)
 		}
+	}
+	if strings.Contains(resumed.Input, "approved c1, c2") {
+		t.Errorf("the approval was handed to the agent: %s", resumed.Input)
 	}
 }

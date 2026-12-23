@@ -61,7 +61,7 @@ func changeActions(cs changeSet, st map[string]string) []extension.Action {
 }
 
 // decide plans a change set action: one setup.decision on the session's
-// key, which the route hands the agent.
+// key. The route hands the agent a rejection, and only records an approval.
 func (a Actions) decide(ctx context.Context, c extension.ActionCall) (extension.ActionPlan, error, bool) {
 	w := *c.Target.Work
 	if c.Action != ActionValidate && !strings.HasPrefix(c.Action, approvePrefix) && !strings.HasPrefix(c.Action, rejectPrefix) {

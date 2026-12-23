@@ -94,6 +94,10 @@ type Checks struct {
 	Approved      int                       `json:"approved"`
 }
 
+// ofNothing reports a validation with no approved change that found no
+// problem: there is nothing in it to tell the operator.
+func (c Checks) ofNothing() bool { return c.Approved == 0 && len(c.Diagnostics) == 0 }
+
 // Applied is a setup.applied Event's data.
 type Applied struct {
 	Generation string   `json:"generation"`

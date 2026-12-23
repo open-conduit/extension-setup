@@ -29,8 +29,8 @@ const (
 	OpValidate  = "setup.validate"
 	OpProbe     = "setup.probe"
 	OpRead      = "setup.read"
-	// OpAwaitApply parks the session until the operator applies, decides
-	// or writes.
+	// OpAwaitApply parks the session until the operator applies, rejects,
+	// validates or writes.
 	OpAwaitApply = "setup.await_apply"
 )
 
@@ -199,8 +199,8 @@ func parseAsk(data []byte) (askInput, error) {
 // ask records the question on the session as setup.question and parks the
 // session until the operator answers it, or AskTimeout passes. A message
 // typed instead of an answer wakes it too, as the reply, and so does a
-// decision on its changes or their apply: whatever the operator does, the
-// session answers.
+// rejection of a change or their apply. An approval doesn't: the route only
+// records it.
 func (t *Tools) ask(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
 	input, err := parseAsk(in.Data)
 	if err != nil {
@@ -290,19 +290,23 @@ func latestQuestion(tx storage.Tx, work domain.ID) (Question, error) {
 }
 
 // askWakes are the Events that end a question's wait: the answer, a
-// message the operator types instead, and their decision on the session's
-// changes or apply of them.
-var askWakes = []string{TypeAnswer, TypeMessage, TypeDecision, TypeApplied}
+// message the operator types instead, and their apply of the approved
+// changes. A rejection ends it too, through the route (RouteDecision.Wake),
+// and isn't listed because its type is an approval's as well: a host may
+// look for what wakes a wait before it has routed an approval, and would
+// take a listed type for input.
+var askWakes = []string{TypeAnswer, TypeMessage, TypeApplied}
 
 // applyWakes are the Events that end a wait for the apply: the apply, the
-// operator's decision on a change (a rejection may leave nothing to apply),
-// their validation of the approved changes, and any message they type.
-var applyWakes = []string{TypeApplied, TypeDecision, TypeChecks, TypeMessage}
+// operator's validation of the approved changes, and any message they type.
+// A rejection, which may leave nothing to apply, ends it as it does a
+// question's.
+var applyWakes = []string{TypeApplied, TypeChecks, TypeMessage}
 
 // awaitApply parks the session until the operator applies its approved
-// changes, or decides, validates or writes meanwhile, or AskTimeout
-// passes. It is the one way a session waits on the apply, so whatever the
-// operator does instead wakes it to answer.
+// changes, or rejects one, validates or writes meanwhile, or AskTimeout
+// passes. It is the one way a session waits on the apply, so whatever needs
+// an answer from it wakes it.
 func (t *Tools) awaitApply(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
 	if err := noArguments(OpAwaitApply, in.Data); err != nil {
 		return extension.WaitPlan{}, err
@@ -333,7 +337,7 @@ func (t *Tools) awaitApply(ctx context.Context, a extension.Authority, in domain
 	return extension.WaitPlan{
 		Wait: extension.WaitRequest{Match: domain.EventMatch{Types: applyWakes}, Timeout: &deadline, Description: "the operator applying " + strings.Join(pending, " and ")},
 		Output: payload(SchemaTool, map[string]any{"waiting": true, "changes": pending, "deadline": deadline.Format(time.RFC3339),
-			"next": "end your turn now; you are resumed when they apply, decide a change, validate or write to you, or after a day without any of that"}),
+			"next": "end your turn now; you are resumed when they apply, reject a change, validate or write to you, or after a day without any of that; an approval alone doesn't resume you"}),
 	}, nil
 }
 

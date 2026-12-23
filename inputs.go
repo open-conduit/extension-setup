@@ -83,8 +83,8 @@ var opDocs = map[string]opDoc{
 		extension.InputSchema[readInput]()},
 	OpPropose:    {"Propose one change for the operator to approve or reject: one thing they would recognise, with a title in their words and every config edit it needs.", extension.InputSchema[proposeInput]()},
 	OpWithdraw:   {"Take back a change you proposed that the operator hasn't decided yet.", extension.InputSchema[withdrawInput]()},
-	OpValidate:   {"Validate the approved changes together and record the result on the session. Takes no arguments.", extension.InputSchema[noInput]()},
-	OpAwaitApply: {"Wait for the operator to apply the approved changes, then end your turn: their apply, a decision on a change, a validation or a message resumes you. Takes no arguments.", extension.InputSchema[noInput]()},
+	OpValidate:   {"Validate the approved changes together and record the result on the session, once the operator has approved one. Takes no arguments.", extension.InputSchema[noInput]()},
+	OpAwaitApply: {"Wait for the operator to approve and apply your changes, then end your turn: their apply, a rejection, a validation or a message resumes you; an approval alone doesn't. Takes no arguments.", extension.InputSchema[noInput]()},
 	OpTrace:      {"Trace one of a scope's samples against the config with the approved changes; with no sample, list the scope's samples.", extension.InputSchema[traceInput]()},
 }
 

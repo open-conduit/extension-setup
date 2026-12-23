@@ -188,7 +188,7 @@ func (t *Tools) propose(ctx context.Context, a extension.Authority, in domain.Pa
 		}
 	}
 	out := map[string]any{"change": c.ID, "state": StateProposed, "valid": len(c.Diagnostics) == 0,
-		"next": "the operator approves or rejects it in the Setup page; once you've proposed what you mean to, call setup.await_apply and end your turn: their decision, apply or message resumes you"}
+		"next": "the operator approves or rejects it, and applies what they approved, in the conversation; once you've proposed what you mean to, call setup.await_apply and end your turn: their apply, a rejection, a validation or a message resumes you. An approval alone doesn't: setup.read shows what is approved"}
 	if len(c.Diagnostics) > 0 {
 		out["diagnostics"] = c.Diagnostics
 	}
@@ -296,6 +296,7 @@ func check(ctx context.Context, store storage.Store, host inproc.ConfigHost, now
 }
 
 // validate validates the candidate and records the result on the session.
+// With nothing approved and no problems it records nothing, and says so.
 func (t *Tools) validate(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
 	if err := noArguments(OpValidate, in.Data); err != nil {
 		return domain.Payload{}, err
@@ -312,6 +313,10 @@ func (t *Tools) validate(ctx context.Context, a extension.Authority, in domain.P
 	if err != nil {
 		return domain.Payload{}, err
 	}
+	if c.ofNothing() {
+		return payload(SchemaTool, map[string]any{"approved": 0,
+			"next": "nothing is approved yet, so there was nothing to validate and nothing was recorded; each proposal was already validated when you made it. Validate once the operator has approved a change"}), nil
+	}
 	req := requestID(ctx, a)
 	if err = t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
 		return t.accept(tx, a, TypeChecks, SchemaChecks, req, c)
@@ -323,7 +328,7 @@ func (t *Tools) validate(ctx context.Context, a extension.Authority, in domain.P
 		out["diagnostics"] = c.Diagnostics
 	}
 	if c.Valid && c.Approved > 0 {
-		out["next"] = "ask the operator to review and apply the approved changes in the Setup page, then call setup.await_apply and end your turn: it resumes you when they apply, or reject a change, or write to you instead"
+		out["next"] = "ask the operator to apply the approved changes in the conversation, then call setup.await_apply and end your turn: it resumes you when they apply, or reject a change, validate or write to you instead"
 	}
 	return payload(SchemaTool, out), nil
 }

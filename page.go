@@ -259,7 +259,7 @@ func note(e domain.Event) (string, bool) {
 		return line, true
 	case TypeChecks:
 		var c Checks
-		if json.Unmarshal(e.Data.Data, &c) != nil {
+		if json.Unmarshal(e.Data.Data, &c) != nil || c.ofNothing() {
 			return "", false
 		}
 		who := "The assistant"
