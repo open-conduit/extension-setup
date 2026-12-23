@@ -48,7 +48,7 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 			return extension.Skip("the start is unreadable"), nil
 		}
 		return extension.RouteDecision{Match: true, Kind: WorkKind, CreateID: WorkID(in.Scope.ID, id),
-			Context: payload(SchemaContext, Session{Start: s, Executor: executorOf(in.Scope, in.Route.Binding)}), Grants: s.Grants, Display: &domain.WorkDisplay{Title: "Setup session"},
+			Context: payload(SchemaContext, Session{Start: s, Executor: executorOf(in.Scope, in.Route.Binding)}), Grants: s.Grants, Display: &domain.WorkDisplay{Title: title(s.Opening)},
 			Reason: "the operator started a setup session"}, nil
 	}
 	if in.Work.Kind != WorkKind {
@@ -56,7 +56,7 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	}
 	switch e.Type {
 	case TypeMessage:
-		return extension.RouteDecision{Match: true, Wake: true, Renew: true, Reason: "the operator's message to the session"}, nil
+		return extension.RouteDecision{Match: true, Wake: true, Renew: true, Display: retitled(*in.Work, e), Reason: "the operator's message to the session"}, nil
 	case TypeAnswer:
 		return extension.RouteDecision{Match: true, Wake: true, Reason: "the operator's answer to the session"}, nil
 	case TypeDecision:
@@ -71,6 +71,39 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 		return extension.RouteDecision{Match: true, Wake: true, Reason: "the operator applied the session's changes"}, nil
 	}
 	return extension.Skip("the session has already started"), nil
+}
+
+// untitled is a session's title until the operator says what they want.
+const untitled = "Setup session"
+
+// title is the title of a session whose operator asked for request: its
+// first line, or untitled when it has no text.
+func title(request string) string {
+	if t := extension.Clip(request, extension.MaxDisplayTitle); t != "" {
+		return t
+	}
+	return untitled
+}
+
+// retitled is the display that titles w with the operator's message e, or
+// nil to keep the one it has: a session already titled with a request keeps
+// that title.
+func retitled(w domain.Work, e domain.Event) *domain.WorkDisplay {
+	var d domain.WorkDisplay
+	if w.Display != nil {
+		d = *w.Display
+	}
+	if d.Title != "" && d.Title != untitled {
+		return nil
+	}
+	var m Message
+	if e.Data.Schema != SchemaMessage || json.Unmarshal(e.Data.Data, &m) != nil {
+		return nil
+	}
+	if d.Title = title(m.Text); d.Title == untitled {
+		return nil
+	}
+	return &d
 }
 
 // Samples offers starting a session.

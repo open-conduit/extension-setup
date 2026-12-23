@@ -104,6 +104,61 @@ func TestRouteWakes(t *testing.T) {
 	}
 }
 
+// TestRouteTitles: a session is titled with the first line of what the
+// operator asked for, at the start or in their first message, and keeps it.
+func TestRouteTitles(t *testing.T) {
+	key := SessionKey("setup", "abc")
+	match := func(typ, schema string, data any, w *domain.Work) *domain.WorkDisplay {
+		t.Helper()
+		e := domain.Event{Type: typ, Source: extension.ActionSource, CorrelationKey: &key, Data: payload(schema, data)}
+		d, err := Route{}.Match(context.Background(), routeIn(e, w))
+		if err != nil || !d.Match {
+			t.Fatalf("%s: %+v %v", typ, d, err)
+		}
+		if err := extension.ValidateDisplay(d.Display); err != nil {
+			t.Fatalf("%s: %v", typ, err)
+		}
+		return d.Display
+	}
+	start := func(opening string) *domain.WorkDisplay {
+		t.Helper()
+		return match(TypeStart, SchemaStart, Start{Opening: opening}, nil)
+	}
+	long := strings.Repeat("请", extension.MaxDisplayTitle)
+	for opening, want := range map[string]string{
+		"":                               "Setup session",
+		" \n\t":                          "Setup session",
+		"Add acme/web":                   "Add acme/web",
+		"\nAdd acme/web\nand acme/api\n": "Add acme/web",
+		long:                             extension.Clip(long, extension.MaxDisplayTitle),
+	} {
+		if d := start(opening); d == nil || d.Title != want {
+			t.Errorf("a start with %q: %+v", opening, d)
+		}
+	}
+
+	session := func(d *domain.WorkDisplay) *domain.Work {
+		return &domain.Work{ID: WorkID("setup", "abc"), Kind: WorkKind, ScopeID: "setup", CorrelationKeys: []domain.CorrelationKey{key}, Display: d}
+	}
+	say := func(text string, w *domain.Work) *domain.WorkDisplay {
+		t.Helper()
+		return match(TypeMessage, SchemaMessage, Message{Role: RoleOperator, Text: text}, w)
+	}
+	first := say("Add acme/web\nplease", session(start("")))
+	if first == nil || first.Title != "Add acme/web" {
+		t.Fatalf("the first message: %+v", first)
+	}
+	if d := say("And acme/api", session(first)); d != nil {
+		t.Errorf("a later message retitled the session: %+v", d)
+	}
+	if d := say("And acme/api", session(start("Add acme/web"))); d != nil {
+		t.Errorf("a message retitled a session started with a request: %+v", d)
+	}
+	if d := match(TypeAnswer, SchemaAnswer, Answer{Answer: "2"}, session(start(""))); d != nil {
+		t.Errorf("an answer retitled the session: %+v", d)
+	}
+}
+
 func TestModelsAndChoose(t *testing.T) {
 	scope := domain.Scope{ID: "setup",
 		Routes:   []domain.Route{{Name: "other", Handler: "github", Binding: "run"}, {Name: "setup", Handler: Type, Binding: "agent"}},
