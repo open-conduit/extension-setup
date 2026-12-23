@@ -119,6 +119,9 @@ type Question struct {
 type Answer struct {
 	Question string `json:"question_id"`
 	Answer   string `json:"answer"`
+	// Secret, on the answer to a request for a secret, is the name it is
+	// stored under; Answer is then the extension's text, not the operator's.
+	Secret string `json:"secret,omitempty"`
 }
 
 // SessionKey is the key of the session started as id in scope. No Work owns

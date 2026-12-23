@@ -58,7 +58,7 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	case TypeMessage:
 		return extension.RouteDecision{Match: true, Wake: true, Renew: true, Display: retitled(*in.Work, e), Reason: "the operator's message to the session"}, nil
 	case TypeAnswer:
-		return extension.RouteDecision{Match: true, Wake: true, Reason: "the operator's answer to the session"}, nil
+		return extension.RouteDecision{Match: true, Wake: true, Display: retitled(*in.Work, e), Reason: "the operator's answer to the session"}, nil
 	case TypeDecision:
 		var d Decision
 		if e.Data.Schema == SchemaDecision && json.Unmarshal(e.Data.Data, &d) == nil && d.Decision == StateApproved {
@@ -85,9 +85,27 @@ func title(request string) string {
 	return untitled
 }
 
-// retitled is the display that titles w with the operator's message e, or
-// nil to keep the one it has: a session already titled with a request keeps
-// that title.
+// said is what the operator said in e, a message or an answer; empty when
+// it is neither, or the answer only says that a secret is stored.
+func said(e domain.Event) string {
+	switch e.Data.Schema {
+	case SchemaMessage:
+		var m Message
+		if json.Unmarshal(e.Data.Data, &m) == nil {
+			return m.Text
+		}
+	case SchemaAnswer:
+		var a Answer
+		if json.Unmarshal(e.Data.Data, &a) == nil && a.Secret == "" {
+			return a.Answer
+		}
+	}
+	return ""
+}
+
+// retitled is the display that titles w with the operator's message or
+// answer e, or nil to keep the one it has: a session already titled with
+// what the operator said keeps that title.
 func retitled(w domain.Work, e domain.Event) *domain.WorkDisplay {
 	var d domain.WorkDisplay
 	if w.Display != nil {
@@ -96,11 +114,7 @@ func retitled(w domain.Work, e domain.Event) *domain.WorkDisplay {
 	if d.Title != "" && d.Title != untitled {
 		return nil
 	}
-	var m Message
-	if e.Data.Schema != SchemaMessage || json.Unmarshal(e.Data.Data, &m) != nil {
-		return nil
-	}
-	if d.Title = title(m.Text); d.Title == untitled {
+	if d.Title = title(said(e)); d.Title == untitled {
 		return nil
 	}
 	return &d

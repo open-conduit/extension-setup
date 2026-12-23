@@ -105,7 +105,8 @@ func TestRouteWakes(t *testing.T) {
 }
 
 // TestRouteTitles: a session is titled with the first line of what the
-// operator asked for, at the start or in their first message, and keeps it.
+// operator asked for, at the start or in their first message or answer, and
+// keeps it.
 func TestRouteTitles(t *testing.T) {
 	key := SessionKey("setup", "abc")
 	match := func(typ, schema string, data any, w *domain.Work) *domain.WorkDisplay {
@@ -154,8 +155,18 @@ func TestRouteTitles(t *testing.T) {
 	if d := say("And acme/api", session(start("Add acme/web"))); d != nil {
 		t.Errorf("a message retitled a session started with a request: %+v", d)
 	}
-	if d := match(TypeAnswer, SchemaAnswer, Answer{Answer: "2"}, session(start(""))); d != nil {
-		t.Errorf("an answer retitled the session: %+v", d)
+	answered := match(TypeAnswer, SchemaAnswer, Answer{Answer: "Triage issues\nin acme/web"}, session(start("")))
+	if answered == nil || answered.Title != "Triage issues" {
+		t.Fatalf("the first answer: %+v", answered)
+	}
+	if d := say("And acme/api", session(answered)); d != nil {
+		t.Errorf("a message retitled a session titled with an answer: %+v", d)
+	}
+	if d := match(TypeAnswer, SchemaAnswer, Answer{Answer: "2"}, session(first)); d != nil {
+		t.Errorf("an answer retitled a session titled with a message: %+v", d)
+	}
+	if d := match(TypeAnswer, SchemaAnswer, Answer{Answer: "The secret token is stored.", Secret: "token"}, session(start(""))); d != nil {
+		t.Errorf("a stored secret titled the session: %+v", d)
 	}
 }
 

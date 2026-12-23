@@ -284,6 +284,9 @@ func TestDaemonSecretRequest(t *testing.T) {
 	if len(turns) != 2 || !strings.Contains(turns[1].Input, "github-token") {
 		t.Fatalf("turns: %+v", turns)
 	}
+	if w, err := c.Work(ctx, session.WorkID); err != nil || w.Display == nil || w.Display.Title != "Setup session" {
+		t.Fatalf("a stored secret titled the session: %+v %v", w.Display, err)
+	}
 	page, err := c.Events(ctx, url.Values{"work_id": {session.WorkID}})
 	if err != nil {
 		t.Fatal(err)
