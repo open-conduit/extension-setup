@@ -4,6 +4,8 @@ Open Conduit's web setup assistant, as an installed extension package.
 
 From the web view's Setup page, the operator starts a session: an agent running the setup playbook looks at the machine, says what it finds, asks what the operator wants and proposes config changes. A change is one thing the operator would recognise, with a title in their words and every edit it needs: they approve or reject it whole, validate what they approved, and apply it. The agent never changes the config itself.
 
+The operator can start a session with a request ("let the Slack agent open PRs in acme/web"). It is the first message of the conversation, and the agent works from it instead of asking what they want.
+
 A session can ask for a credential in the page: `setup.ask_secret` draws a password field and a file picker (for a multi-line value such as a GitHub App's private key) through the public `extension.Action.Secret` contract, the web view stores the value as the signed-in operator, and the agent learns only that the name is stored.
 
 A first-run session needs a model credential before it can do anything. With no Claude login on the machine, the operator adds `anthropic-api-key` on the Secrets page and turns on the `model` grant when starting the session. The key reaches only a session that took the grant, so a session without it keeps using a Claude login. Until the key a session would need is stored, the scope refuses to start it and names the secret to store on the Secrets page; that covers `anthropic-api-key` with the grant, and an endpoint's `api_key_secret`. The operator stores it once: `setup.read` tells the session which secret its own credential is, and the playbook proposes that secret for the work scope rather than asking for it again.

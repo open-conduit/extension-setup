@@ -229,6 +229,9 @@ func RenderEvent(e domain.Event) (string, bool) {
 		} else {
 			out += "\nThey turned on nothing beyond talking: no shell, no MCP servers but Open Conduit's."
 		}
+		if s.Opening != "" {
+			out += "\nThey said what they want when they started it, so work from that instead of asking what they want.\n\n### The operator says\n" + s.Opening
+		}
 		return out, true
 	case TypeMessage:
 		var m Message

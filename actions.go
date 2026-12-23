@@ -252,7 +252,7 @@ func (a Actions) Actions(ctx context.Context, t extension.ActionTarget) ([]exten
 			if err != nil || open {
 				return err
 			}
-			start := extension.Action{ID: ActionStart, Label: "Start a setup session"}
+			start := extension.Action{ID: ActionStart, Label: "Start a setup session", Opening: "What do you want to set up?"}
 			models, grants := Models(t.Scope), Grants(t.Scope)
 			if len(models) > 0 {
 				start.Prompt, start.Choices = "the model the agent uses", models
@@ -348,6 +348,8 @@ func (a Actions) start(ctx context.Context, c extension.ActionCall) (extension.A
 	if err != nil {
 		return extension.ActionPlan{}, err
 	}
+	// The host bounds it, in characters; any it passes on is taken.
+	s.Opening = strings.TrimSpace(c.Opening)
 	if m := a.missing(ctx, c.Target.Scope, s.Grants); len(m) > 0 {
 		return refuseAction("missing_secret", storeFirst(m))
 	}

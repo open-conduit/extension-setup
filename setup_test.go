@@ -37,6 +37,11 @@ func TestRoute(t *testing.T) {
 	if d, err := (Route{}).Match(context.Background(), routeIn(granted, nil)); err != nil || strings.Join(d.Grants, ",") != "shell" {
 		t.Fatalf("a session started with a shell: %+v %v", d, err)
 	}
+	asked := start
+	asked.Data = payload(SchemaStart, Start{Opening: "Add acme/web"})
+	if d, err := (Route{}).Match(context.Background(), routeIn(asked, nil)); err != nil || string(d.Context.Data) != `{"text":"Add acme/web","executor":"chat-completions"}` {
+		t.Fatalf("a session started with a request: %+v %v", d, err)
+	}
 	session := &domain.Work{ID: d.CreateID, Kind: WorkKind, ScopeID: "setup", CorrelationKeys: []domain.CorrelationKey{key}}
 	other := &domain.Work{ID: "x", Kind: "github.issue", ScopeID: "setup"}
 	elsewhere := SessionKey("eng", "abc")
@@ -149,12 +154,16 @@ func TestRenderEvent(t *testing.T) {
 		want string
 	}{
 		{domain.Event{Type: TypeStart, Data: payload(SchemaStart, Start{Model: "opus"})}, "started a setup session (on opus)"},
+		{domain.Event{Type: TypeStart, Data: payload(SchemaStart, Start{Opening: "Add acme/web"})}, "work from that instead of asking what they want.\n\n### The operator says\nAdd acme/web"},
 		{domain.Event{Type: TypeMessage, Data: payload(SchemaMessage, Message{Role: RoleOperator, Text: "use the work account"})}, "The operator says\nuse the work account"},
 		{domain.Event{Type: TypeAnswer, Data: payload(SchemaAnswer, Answer{Question: "q", Answer: "octo/widgets"})}, "answered your question\nocto/widgets"},
 	} {
 		if got, ok := RenderEvent(c.e); !ok || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q", c.e.Type, got)
 		}
+	}
+	if got, _ := RenderEvent(domain.Event{Type: TypeStart, Data: payload(SchemaStart, Start{})}); strings.Contains(got, "operator says") {
+		t.Errorf("a start with no request: %q", got)
 	}
 	if _, ok := RenderEvent(domain.Event{Type: TypeMessage, Data: payload(SchemaMessage, Message{Role: RoleAgent, Text: "hi"})}); ok {
 		t.Error("rendered the agent's own message")
