@@ -432,7 +432,7 @@ func (a Actions) secretStored(ctx context.Context, c extension.ActionCall) (exte
 	}
 	key, _ := sessionKey(w)
 	msg := "The secret " + q.Secret + " is in the daemon's secret store. Its value is not available to you."
-	return extension.ActionPlan{Event: domain.Event{Type: TypeAnswer, CorrelationKey: &key, Data: payload(SchemaAnswer, Answer{Question: q.ID, Answer: msg})}, Message: "passed the name to the assistant"}, nil
+	return extension.ActionPlan{Event: domain.Event{Type: TypeAnswer, CorrelationKey: &key, Data: payload(SchemaAnswer, Answer{Question: q.ID, Answer: msg, Secret: q.Secret})}, Message: "passed the name to the assistant"}, nil
 }
 
 // choose matches input against choices: a choice's text (case-insensitive)

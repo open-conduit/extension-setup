@@ -207,6 +207,9 @@ func TestDaemonSetupSession(t *testing.T) {
 	if len(turns) != 3 {
 		t.Fatalf("turns: %+v", turns)
 	}
+	if w := work(); w.Display == nil || w.Display.Title != "I use the work account." {
+		t.Fatalf("the session isn't titled with the first message: %+v", w.Display)
+	}
 	if resumed := turns[1].Input; !strings.Contains(resumed, "The operator says") || !strings.Contains(resumed, "work account") {
 		t.Fatalf("resumed by the message with: %s", resumed)
 	}
@@ -280,6 +283,9 @@ func TestDaemonSecretRequest(t *testing.T) {
 	turns := claude.Turns()
 	if len(turns) != 2 || !strings.Contains(turns[1].Input, "github-token") {
 		t.Fatalf("turns: %+v", turns)
+	}
+	if w, err := c.Work(ctx, session.WorkID); err != nil || w.Display == nil || w.Display.Title != "Setup session" {
+		t.Fatalf("a stored secret titled the session: %+v %v", w.Display, err)
 	}
 	page, err := c.Events(ctx, url.Values{"work_id": {session.WorkID}})
 	if err != nil {
@@ -457,6 +463,9 @@ func TestDaemonStartWithARequest(t *testing.T) {
 	var started setup.Session
 	if w.Context == nil || json.Unmarshal(w.Context.Data, &started) != nil || started.Opening != opening || started.Model != "fake-b" {
 		t.Fatalf("the session's context: %+v", w.Context)
+	}
+	if want := extension.Clip(opening, extension.MaxDisplayTitle); w.Display == nil || w.Display.Title != want {
+		t.Fatalf("the session isn't titled with the request: %+v", w.Display)
 	}
 	if got := chat.requests(); len(got) != 1 || !strings.Contains(got[0].Messages, opening) {
 		t.Fatalf("the request didn't reach the first turn whole: %d requests", len(got))
