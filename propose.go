@@ -296,6 +296,7 @@ func check(ctx context.Context, store storage.Store, host inproc.ConfigHost, now
 }
 
 // validate validates the candidate and records the result on the session.
+// With nothing approved and no problems it records nothing, and says so.
 func (t *Tools) validate(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
 	if err := noArguments(OpValidate, in.Data); err != nil {
 		return domain.Payload{}, err
@@ -311,6 +312,10 @@ func (t *Tools) validate(ctx context.Context, a extension.Authority, in domain.P
 	c, err := check(ctx, t.o.Store, t.o.Config, t.o.Now, w, RoleAgent)
 	if err != nil {
 		return domain.Payload{}, err
+	}
+	if c.ofNothing() {
+		return payload(SchemaTool, map[string]any{"approved": 0,
+			"next": "nothing is approved yet, so there was nothing to validate and nothing was recorded; each proposal was already validated when you made it. Validate once the operator has approved a change"}), nil
 	}
 	req := requestID(ctx, a)
 	if err = t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {

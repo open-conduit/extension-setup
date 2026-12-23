@@ -110,6 +110,10 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	if r := result["c2"]; r.IsError || !strings.Contains(r.Text, "c2") {
 		t.Fatalf("a change of several edits: %+v", r)
 	}
+	// Nothing is approved yet, so the agent is told that instead of a result.
+	if r := result["v1"]; r.IsError || !strings.Contains(r.Text, "nothing is approved yet") || strings.Contains(r.Text, `"valid"`) {
+		t.Errorf("a validation of nothing: %+v", r)
+	}
 	// Probes, the read and the trace, each through the toolbelt: an unknown
 	// probe and text with a token's shape are refused.
 	var probed strings.Builder
@@ -200,8 +204,11 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 	// each proposal; core reviews the change set, reference text included,
 	// from the candidate, which has nothing to apply until a change is
 	// approved.
+	if checks := events("setup.checks"); len(checks) != 0 {
+		t.Fatalf("a validation of nothing was recorded: %+v", checks)
+	}
 	panels, err := c.Panels(ctx, session)
-	if err != nil || len(panels) != 2 || panels[0].ID != "conversation" || !strings.Contains(mustJSONString(panels), "Proposed c2: Check for new work every ten minutes") || strings.Contains(mustJSONString(panels), "keyring:") {
+	if err != nil || len(panels) != 2 || panels[0].ID != "conversation" || !strings.Contains(mustJSONString(panels), "Proposed c2: Check for new work every ten minutes") || strings.Contains(mustJSONString(panels), "keyring:") || strings.Contains(mustJSONString(panels), "validated the approved changes") {
 		t.Fatalf("panels: %s %v", mustJSONString(panels), err)
 	}
 	review, err := c.WorkConfigCandidate(ctx, session.WorkID)
@@ -255,7 +262,7 @@ func TestDaemonSetupChangeSet(t *testing.T) {
 		t.Fatalf("validate: %v", err)
 	}
 	checks := events("setup.checks")
-	if len(checks) != 2 || !strings.Contains(string(checks[1].Data.Data), `"valid":true`) || !strings.Contains(string(checks[1].Data.Data), `"approved":2`) {
+	if len(checks) != 1 || !strings.Contains(string(checks[0].Data.Data), `"valid":true`) || !strings.Contains(string(checks[0].Data.Data), `"approved":2`) {
 		t.Fatalf("checks: %+v", checks)
 	}
 

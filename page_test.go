@@ -36,6 +36,10 @@ func TestConversation(t *testing.T) {
 		ev(9, TypeChecks, SchemaChecks, Checks{Source: RoleOperator, Valid: true, Approved: 2}),
 		ev(10, TypeApplied, SchemaApplied, Applied{Generation: "2", Changes: []string{"c1", "c2"}}),
 		ev(11, TypeStart, SchemaStart, Start{Model: "sonnet"}),
+		// Validations of nothing, which older sessions recorded, have no note;
+		// one that found problems keeps it.
+		ev(15, TypeChecks, SchemaChecks, Checks{Source: RoleAgent, Valid: true}),
+		ev(16, TypeChecks, SchemaChecks, Checks{Source: RoleOperator, Valid: true}),
 		ev(14, TypeProposal, SchemaProposal, Proposal{Change: "c2", Title: "Let the Slack agent open PRs", Edits: []ProposalEdit{{Op: OpAdd, Pointer: "/x"}, {Op: OpAdd, Pointer: "/y"}}}),
 		ev(0, TypeStart, SchemaStart, Start{Opening: "Let the Slack agent open PRs."}),
 		ev(12, TypeMessage, SchemaMessage, Message{Role: RoleAgent}),
