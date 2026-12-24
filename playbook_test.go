@@ -97,3 +97,36 @@ func TestPlaybookExecutors(t *testing.T) {
 		}
 	}
 }
+
+// Older releases have no sns package, so the playbook offers CloudWatch
+// alarms only where it is listed. The init probe stores no secret, so in a
+// session the playbook asks for one, under a name and with a reference the
+// session's operations accept.
+func TestPlaybookAlarms(t *testing.T) {
+	playbook, err := os.ReadFile("playbooks/setup.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(playbook), "\n- **`sns`:**")
+	if !ok {
+		t.Fatal("the playbook doesn't offer sns")
+	}
+	section, _, _ = strings.Cut(section, "\nAn agent in a workspace-free scope")
+	const secret = "alarms-sns"
+	for _, want := range []string{
+		"Offer it only when `{{bin}} adapters` lists `sns`",
+		"`setup.ask_secret`, name `" + secret + "`",
+		"--webhook-secret stored:" + secret + "`",
+		"`secret_refs: {\"sns\": \"stored:" + secret + "\"}`",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the sns entry doesn't say %s", want)
+		}
+	}
+	if !secretName.MatchString(secret) {
+		t.Errorf("setup.ask_secret refuses the name %s", secret)
+	}
+	if err := checkReferences("/scopes/alarms/secret_refs/sns", []byte(`"stored:`+secret+`"`)); err != nil {
+		t.Errorf("the reference the playbook proposes is refused: %v", err)
+	}
+}
