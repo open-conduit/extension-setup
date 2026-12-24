@@ -52,18 +52,18 @@ func TestConversation(t *testing.T) {
 		{extension.MessageOperator, "", "Let the Slack agent open PRs."},
 		{extension.MessageAgent, "Assistant", "Claude Code is **signed in**."},
 		{extension.MessageOperator, "", "hello\nthere\nnow"},
-		{extension.MessageNote, "Probe", "The assistant ran gh auth status: which logins you have"},
+		{extension.MessageNote, "Check", "The assistant ran gh auth status: which logins you have"},
 		{extension.MessageAgent, "Assistant asks", "Which repository?\n\nBoth are checked out."},
 		{extension.MessageOperator, "", "dotfiles"},
-		{extension.MessageNote, "Change set", "Proposed c1: replace /scopes/setup/name (1 problem)"},
-		{extension.MessageNote, "Change set", "You rejected c4: not yet"},
-		{extension.MessageNote, "Change set", "The assistant withdrew c3"},
-		{extension.MessageNote, "Change set", "You validated the approved changes: 2 changes, valid"},
-		{extension.MessageNote, "Change set", "Applied c1, c2 as generation 2"},
-		{extension.MessageNote, "Change set", "The assistant validated the approved changes: 2 problems\n" +
+		{extension.MessageNote, "Changes", "Proposed c1: replace /scopes/setup/name (1 problem)"},
+		{extension.MessageNote, "Changes", "You rejected c4: not yet"},
+		{extension.MessageNote, "Changes", "The assistant withdrew c3"},
+		{extension.MessageNote, "Changes", "You validated the approved changes: 2 changes, valid"},
+		{extension.MessageNote, "Changes", "Applied c1, c2 as generation 2"},
+		{extension.MessageNote, "Changes", "The assistant validated the approved changes: 2 problems\n" +
 			"- /secrets/github: policy_denied: the daemon's policy does not allow the secret scheme keyring; use one of: aws-sm\n" +
 			"- invalid: no scopes"},
-		{extension.MessageNote, "Change set", "Proposed c2: Let the Slack agent open PRs"},
+		{extension.MessageNote, "Changes", "Proposed c2: Let the Slack agent open PRs"},
 	}
 	if len(msgs) != len(want) {
 		t.Fatalf("messages: %+v", msgs)
@@ -88,6 +88,24 @@ func TestConversation(t *testing.T) {
 	}
 	if msgs := Conversation(many); len(msgs) != extension.MaxPanelMessages || len(msgs[0].Text) > extension.MaxPanelText || !strings.Contains(msgs[0].Text, "(45 more bytes)") {
 		t.Fatalf("%d messages, the first %d bytes", len(msgs), len(msgs[0].Text))
+	}
+}
+
+// A session with nothing extra turned on says what its assistant can change;
+// one with a grant says what it was given and makes no promise.
+func TestAssistantPanel(t *testing.T) {
+	plain := assistantPanel("opus", nil)
+	given := assistantPanel("", []string{"Run commands", "Your connectors"})
+	for _, p := range []extension.Panel{plain, assistantPanel("", nil), given} {
+		if err := p.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := plain.Sections[0]; !strings.Contains(s.Text, "until you approve and apply") || len(s.Fields) != 1 || s.Fields[0].Value != "opus" {
+		t.Errorf("plain: %+v", s)
+	}
+	if s := given.Sections[0]; s.Text != "" || len(s.Fields) != 1 || s.Fields[0].Name != "Extra access" || s.Fields[0].Value != "Run commands; Your connectors" {
+		t.Errorf("given: %+v", s)
 	}
 }
 

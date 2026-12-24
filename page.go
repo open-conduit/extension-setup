@@ -15,8 +15,8 @@ import (
 
 // The Setup page (open-conduit/open-conduit#242) is core's generic extension page: setup only
 // declares it, and draws a session as panels. The conversation panel is
-// the session's Events as messages; the session panel is what the operator
-// chose at the start. Core reviews the change set from ConfigCandidate.
+// the session's Events as messages; the session panel is what its assistant
+// can do and what the operator chose at the start. Core reviews the change set from ConfigCandidate.
 
 // PageID is the Setup page's ID, and its path under /pages/.
 const PageID = "setup"
@@ -35,7 +35,7 @@ func (*Extension) Pages() []extension.Page {
 	return []extension.Page{{
 		ID:       PageID,
 		Title:    "Setup",
-		Summary:  "A Claude Code session running Open Conduit's setup playbook looks at this machine, explains what it finds and asks what you want. It builds on what's there and never removes anything you didn't ask it to; nothing changes until you apply the changes you approve.",
+		Summary:  "An assistant looks at what is set up on this machine, explains what it finds and asks what you want. It then suggests changes to your configuration, and each takes effect only when you approve and apply it.",
 		Entry:    Type,
 		WorkKind: WorkKind,
 		Start:    ActionStart,
@@ -71,20 +71,30 @@ func (a Actions) Panels(ctx context.Context, t extension.ActionTarget) ([]extens
 		_ = json.Unmarshal(w.Context.Data, &s)
 	}
 	labels := grantLabels(s.Grants, Grants(t.Scope))
-	lead := "It has no shell: it only talks and asks here, and nothing it says changes your configuration."
-	if len(labels) > 0 {
-		lead = "You gave it more than talking for this session: " + strings.Join(labels, "; ") + "."
+	var out []extension.Panel
+	// A panel is a conversation by its messages: with none yet it would be
+	// drawn as one more panel beside it.
+	if msgs := Conversation(events); len(msgs) > 0 {
+		out = append(out, extension.Panel{ID: PanelConversation, Title: "Conversation", Sections: []extension.PanelSection{{Messages: msgs}}})
 	}
-	convo := extension.Panel{ID: PanelConversation, Title: "Conversation", Sections: []extension.PanelSection{{Text: lead, Messages: Conversation(events)}}}
-	access := "Talking only"
-	if len(labels) > 0 {
-		access = strings.Join(labels, "; ")
+	return append(out, assistantPanel(s.Model, labels)), nil
+}
+
+// assistantPanel says what the session's assistant can do. The promise that
+// it changes nothing itself holds only for a session with no grant: a grant
+// may let it act directly (run commands, use a connector), so then the panel
+// names what was given instead.
+func assistantPanel(model string, granted []string) extension.Panel {
+	var sec extension.PanelSection
+	if model != "" {
+		sec.Fields = append(sec.Fields, extension.PanelField{Name: "Model", Value: cut(model)})
 	}
-	session := extension.Panel{ID: PanelSession, Title: "Model and access", Sections: []extension.PanelSection{{Fields: []extension.PanelField{{Name: "Access", Value: cut(access)}}}}}
-	if s.Model != "" {
-		session.Sections[0].Fields = append([]extension.PanelField{{Name: "Model", Value: cut(s.Model)}}, session.Sections[0].Fields...)
+	if len(granted) > 0 {
+		sec.Fields = append(sec.Fields, extension.PanelField{Name: "Extra access", Value: cut(strings.Join(granted, "; "))})
+	} else {
+		sec.Text = "The assistant suggests changes. Nothing changes until you approve and apply them."
 	}
-	return []extension.Panel{convo, session}, nil
+	return extension.Panel{ID: PanelSession, Title: "Assistant", Sections: []extension.PanelSection{sec}}
 }
 
 // scopePanels say, on a scope with no open session, which secrets to store
@@ -182,9 +192,9 @@ func Conversation(events []domain.AcceptedEvent) []extension.PanelMessage {
 			if !ok {
 				continue
 			}
-			m.From, m.Label, m.Text = extension.MessageNote, "Change set", line
+			m.From, m.Label, m.Text = extension.MessageNote, "Changes", line
 			if e.Type == TypeProbe {
-				m.Label = "Probe"
+				m.Label = "Check"
 			}
 		}
 		m.Text = clipText(m.Text)

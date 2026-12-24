@@ -183,7 +183,7 @@ func TestDaemonSetupSession(t *testing.T) {
 	if q := messages[1]; q.Label != "Assistant asks" || q.Text != "Which repository?" || strings.Join(q.Choices, ",") != "octo/widgets,octo/gadgets" || q.Chosen != "" {
 		t.Fatalf("the question: %s", mustJSONString(q))
 	}
-	if got := mustJSONString(panels[1].Sections); !strings.Contains(got, `{"name":"Model","value":"sonnet"}`) || !strings.Contains(got, `{"name":"Access","value":"A shell"}`) {
+	if got := mustJSONString(panels[1].Sections); !strings.Contains(got, `{"name":"Model","value":"sonnet"}`) || !strings.Contains(got, `{"name":"Extra access","value":"A shell"}`) {
 		t.Fatalf("the session's panel: %s", got)
 	}
 
