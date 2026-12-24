@@ -30,7 +30,7 @@ const ModelSecret = "anthropic-api-key"
 // value not stored yet fails only a session that took it.
 func DefaultGrants() []any {
 	return []any{
-		map[string]any{"name": "shell", "label": "A shell: run commands and read and edit files on this machine",
+		map[string]any{"name": "shell", "label": "Run commands, and read and edit files, on this machine",
 			"operations": []string{}, "config": map[string]any{"builtin_tools": []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}}},
 		map[string]any{"name": "connectors", "label": "Your MCP servers and claude.ai connectors",
 			"operations": []string{}, "config": map[string]any{"strict_mcp": false}},
