@@ -3,7 +3,9 @@ package setup
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"slices"
@@ -117,49 +119,46 @@ var _ extension.Setup = Setup{}
 const setupUsage = "[--scope ID] [--base-url URL --models M1,M2 [--api-key-secret NAME | --no-api-key]]"
 
 func (Setup) SetupInfo() extension.SetupInfo {
-	return extension.SetupInfo{Type: Type, Summary: "a scope for setting Open Conduit up from the web view", Usage: setupUsage, FirstRun: true}
+	return extension.SetupInfo{Type: Type, Summary: "a scope for setting Open Conduit up from the web view", Usage: setupUsage,
+		Flags: extension.SetupFlags(new(setupFlags).set(), setupUsage), FirstRun: true}
+}
+
+// setupFlags are init setup's flags as given.
+type setupFlags struct {
+	scope, baseURL, models, secret string
+	noKey                          bool
+}
+
+// set is the FlagSet that reads f, with each flag's help.
+func (f *setupFlags) set() *flag.FlagSet {
+	fs := flag.NewFlagSet("init setup", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&f.scope, "scope", DefaultScopeID, "the `ID` to give the scope this adds")
+	fs.StringVar(&f.baseURL, "base-url", "", "run sessions on the OpenAI-compatible endpoint (OpenRouter, LiteLLM, a local server) at `URL`, such as https://openrouter.ai/api/v1; left out, they run on Claude Code")
+	fs.StringVar(&f.models, "models", "", "with --base-url, the endpoint's models a session may choose from: `M1,M2`, the first being the default")
+	fs.StringVar(&f.secret, "api-key-secret", "", "with --base-url, the `NAME` of the stored secret that holds the endpoint's API key, never the key itself; left out, it is "+ChatSecret)
+	fs.BoolVar(&f.noKey, "no-api-key", false, "with --base-url, send no API key, for an endpoint that takes none")
+	return fs
 }
 
 func (Setup) Setup(_ context.Context, _ extension.SetupHost, args []string) (extension.SetupResult, error) {
 	usage := func(format string, a ...any) (extension.SetupResult, error) {
 		return extension.SetupResult{}, fmt.Errorf("%w: "+format+" (usage: init setup "+setupUsage+")", append([]any{extension.ErrSetupUsage}, a...)...)
 	}
-	id := DefaultScopeID
-	var e Endpoint
-	secret, noKey, models := "", false, ""
-	for i := 0; i < len(args); i++ {
-		flag := args[i]
-		value := func() (string, bool) {
-			if i+1 >= len(args) {
-				return "", false
-			}
-			i++
-			return args[i], true
-		}
-		var ok bool
-		switch flag {
-		case "--scope":
-			id, ok = value()
-		case "--base-url":
-			e.BaseURL, ok = value()
-		case "--models":
-			models, ok = value()
-		case "--api-key-secret":
-			secret, ok = value()
-		case "--no-api-key":
-			noKey, ok = true, true
-		default:
-			return usage("unknown argument %q", flag)
-		}
-		if !ok {
-			return usage("%s needs a value", flag)
-		}
+	var f setupFlags
+	fs := f.set()
+	if err := fs.Parse(args); err != nil {
+		return usage("%w", err)
 	}
+	if fs.NArg() != 0 {
+		return usage("unknown argument %q", fs.Arg(0))
+	}
+	id, e := f.scope, Endpoint{BaseURL: f.baseURL}
 	if !scopeID.MatchString(id) {
 		return usage("--scope must be a scope ID such as setup")
 	}
 	if e.BaseURL == "" {
-		if models != "" || secret != "" || noKey {
+		if f.models != "" || f.secret != "" || f.noKey {
 			return usage("--models, --api-key-secret and --no-api-key go with --base-url")
 		}
 		return extension.SetupResult{Scope: Scope(id),
@@ -169,7 +168,7 @@ func (Setup) Setup(_ context.Context, _ extension.SetupHost, args []string) (ext
 	if u, err := url.Parse(e.BaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return usage("--base-url must be an http or https URL with a host and no credentials, query or fragment, such as https://openrouter.ai/api/v1")
 	}
-	for _, m := range strings.Split(models, ",") {
+	for _, m := range strings.Split(f.models, ",") {
 		if m = strings.TrimSpace(m); m != "" && !slices.Contains(e.Models, m) {
 			if !modelName.MatchString(m) {
 				return usage("--models: %q is not a model name", m)
@@ -181,15 +180,15 @@ func (Setup) Setup(_ context.Context, _ extension.SetupHost, args []string) (ext
 		return usage("--base-url needs --models, the models a session may choose (the first is the default)")
 	}
 	switch {
-	case noKey && secret != "":
+	case f.noKey && f.secret != "":
 		return usage("give --api-key-secret or --no-api-key, not both")
-	case noKey:
-	case secret == "":
+	case f.noKey:
+	case f.secret == "":
 		e.Secret = ChatSecret
-	case !secretName.MatchString(secret):
+	case !secretName.MatchString(f.secret):
 		return usage("--api-key-secret must be a secret name such as %s", ChatSecret)
 	default:
-		e.Secret = secret
+		e.Secret = f.secret
 	}
 	summary := []string{"Added scope " + id + ": start a setup session from it in the web view. Its sessions run on " + e.BaseURL + " (" + strings.Join(e.Models, ", ") + ")."}
 	if e.Secret != "" {
