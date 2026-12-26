@@ -2,7 +2,7 @@ module github.com/open-conduit/extension-setup
 
 go 1.24.2
 
-require github.com/open-conduit/open-conduit v1.14.1-0.20261223113508-c2432a51d2fa
+require github.com/open-conduit/open-conduit v1.14.1-0.20261226080905-3a377e46a1af
 
 require (
 	cel.dev/expr v0.24.0 // indirect
@@ -169,10 +169,10 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	k8s.io/klog/v2 v2.130.1 // indirect
-	modernc.org/libc v1.66.3 // indirect
+	modernc.org/libc v1.66.10 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
-	modernc.org/sqlite v1.38.2 // indirect
+	modernc.org/sqlite v1.42.2 // indirect
 )
 
 tool (

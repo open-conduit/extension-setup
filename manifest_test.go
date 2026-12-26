@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -25,6 +26,11 @@ func TestManifest(t *testing.T) {
 	if !p.EntryGated || !p.ConfigCandidate || !p.CandidateEdits || !p.SecretActions || p.Setup == nil || !p.Setup.FirstRun || len(p.Pages) != 1 || !p.Routes[0].Binding ||
 		!m.Allows(protocol.PermissionConfigRead) || !m.Allows(protocol.PermissionProbes) {
 		t.Fatalf("manifest: %+v", m)
+	}
+	// The host prints `init setup --help` from the manifest, so it carries
+	// what the setup says of its flags.
+	if got, want := p.Setup.Info(), (Setup{}).SetupInfo(); len(got.Flags) == 0 || !reflect.DeepEqual(got, want) {
+		t.Errorf("the manifest declares the setup as %+v, want %+v", got, want)
 	}
 	text, err := os.ReadFile(filepath.Join(PlaybookDir, p.Setup.Type+".md"))
 	if err != nil || !strings.Contains(string(text), "{{bin}}") {
