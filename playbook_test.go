@@ -174,7 +174,8 @@ func TestPlaybookWhichIssues(t *testing.T) {
 	question := between(t, playbook, ". **Which issues.**", ". **Scopes.**")
 	for _, want := range []string{
 		"**every open issue**", "**only issues carrying a label**", "suggest `agent`", "On a repository with a backlog, recommend the label",
-		"gh api --paginate 'repos/OWNER/NAME/issues?state=open&per_page=100'", ".author_association",
+		"gh api --paginate 'repos/OWNER/NAME/issues?state=open&per_page=100'", ".author_association, .user.login",
+		"at least 19", "whatever their association says: anyone who can push", "the connection's own bot App", "`gh api repos/OWNER/NAME/collaborators/LOGIN/permission --jq .permission`",
 		"the GitHub `issues` probe if `setup.read` lists it under `probes`", "`picked_up`", "without a number",
 		"For a label, pass `--require LABEL` to `init github` (in `flags` for the `open-conduit.init` probe)",
 		"`\"labels\": {\"require\": [\"LABEL\"]}` in the entry's `config`",
