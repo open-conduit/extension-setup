@@ -31,14 +31,13 @@ var schemas = []string{SchemaStart, SchemaMessage, SchemaQuestion, SchemaAnswer,
 
 // Manifest is the package manifest.
 func Manifest() protocol.Manifest {
-	info := Setup{}.SetupInfo()
 	p := protocol.Provides{
 		Extensions: []protocol.ExtensionDecl{{Type: Type}},
 		Routes:     []protocol.RouteDecl{{Handler: Type, Config: true, Binding: true, Samples: true}},
 		WorkKinds:  []protocol.WorkKindDecl{{Kind: WorkKind}},
 		EntryGated: true,
 		Tasks:      []protocol.TaskDecl{{Name: AppliedTask, IntervalSeconds: 1}},
-		Setup:      &protocol.SetupDecl{Type: info.Type, Summary: info.Summary, Usage: info.Usage, FirstRun: info.FirstRun},
+		Setup:      protocol.DeclareSetup(Setup{}.SetupInfo()),
 		Actions:    true,
 		// setup.ask_secret's action takes its value through Action.Secret.
 		// A host too old to keep that value private refuses the package.

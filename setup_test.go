@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -393,13 +394,34 @@ func TestInitSetup(t *testing.T) {
 	if r, err = (Setup{}).Setup(context.Background(), nil, []string{"--base-url", "https://x.example/v1", "--models", "m", "--api-key-secret", "router-key"}); err != nil || !strings.Contains(string(r.Scope), `"router-key":"stored:router-key"`) {
 		t.Fatalf("--api-key-secret: %s %v", r.Scope, err)
 	}
-	for _, args := range [][]string{{"--scope", "Bad ID"}, {"--scope"}, {"--force-ish"},
+	for _, args := range [][]string{{"--scope", "Bad ID"}, {"--scope"}, {"--force-ish"}, {"extra"}, {"--no-api-key", "extra"},
 		{"--models", "m"}, {"--base-url", "https://x.example/v1"}, {"--base-url", "ftp://x.example", "--models", "m"},
 		{"--base-url", "https://u:p@x.example/v1", "--models", "m"}, {"--base-url", "https://x.example/v1", "--models", "m", "--api-key-secret", "Bad"},
 		{"--base-url", "https://x.example/v1", "--models", "m", "--api-key-secret", "k", "--no-api-key"}, {"--base-url", "https://x.example/v1", "--models", "a b"}} {
 		if _, err = (Setup{}).Setup(context.Background(), nil, args); !errors.Is(err, extension.ErrSetupUsage) {
 			t.Errorf("%q: %v", args, err)
 		}
+	}
+}
+
+// `init setup --help` explains every flag the usage line names, in its
+// order, and the usage line names every flag the setup takes.
+func TestInitSetupFlags(t *testing.T) {
+	info := Setup{}.SetupInfo()
+	named := regexp.MustCompile(`--[a-z][a-z0-9-]*`).FindAllString(info.Usage, -1)
+	var explained []string
+	for _, f := range info.Flags {
+		explained = append(explained, "--"+f.Name)
+		if strings.TrimSpace(f.Summary) == "" {
+			t.Errorf("--%s has no summary", f.Name)
+		}
+		// The help shows the value a flag takes as the usage line does.
+		if f.Value != "" && !strings.Contains(info.Usage, "--"+f.Name+" "+f.Value) {
+			t.Errorf("--%s takes %s, which the usage line doesn't say: %s", f.Name, f.Value, info.Usage)
+		}
+	}
+	if want := []string{"--scope", "--base-url", "--models", "--api-key-secret", "--no-api-key"}; !slices.Equal(named, want) || !slices.Equal(explained, want) {
+		t.Errorf("the usage line names %v and the help explains %v, want %v", named, explained, want)
 	}
 }
 
