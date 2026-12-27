@@ -175,6 +175,7 @@ func TestPlaybookWhichIssues(t *testing.T) {
 	for _, want := range []string{
 		"**every open issue**", "**only issues carrying a label**", "suggest `agent`", "On a repository with a backlog, recommend the label",
 		"gh api --paginate 'repos/OWNER/NAME/issues?state=open&per_page=100'", ".author_association, .user.login",
+		"**Give two numbers when you can look:** how many issues are open, and how many of those would start an agent", "The number of lines is how many are open", "Say `open` and `picked_up` both",
 		"at least 19", "whatever their association says: anyone who can push", "the connection's own bot App", "`gh api repos/OWNER/NAME/collaborators/LOGIN/permission --jq .permission`",
 		"the GitHub `issues` probe if `setup.read` lists it under `probes`", "`picked_up`", "without a number",
 		"For a label, pass `--require LABEL` to `init github` (in `flags` for the `open-conduit.init` probe)",
@@ -225,6 +226,34 @@ func TestPlaybookWhatGetsClaimed(t *testing.T) {
 	}
 }
 
+// The init probe splits its flags at every space, so it refuses a pinned gh
+// login, and without --token it answers with the unpinned one, redacted. The
+// playbook has a session write the pinned reference in the connection it
+// proposes, in a form setup.propose accepts.
+func TestPlaybookPinnedLogin(t *testing.T) {
+	b, err := os.ReadFile("playbooks/setup.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	playbook := string(b)
+	row := between(t, playbook, "| `gh` for GitHub |", "|\n")
+	inOrder(t, "the session table", row, "not in `flags`", "`open-conduit.init` without `--token`", "`secret_refs`", "`setup.tools`", "`github.accounts`", "always write the pinned one yourself")
+	const pinned = "cmd:PATH auth token --user LOGIN"
+	if !strings.Contains(row, "`"+pinned+"`") {
+		t.Errorf("the session table doesn't give %s", pinned)
+	}
+	ref := strings.NewReplacer("PATH", "/opt/homebrew/bin/gh", "LOGIN", "octocat").Replace(pinned)
+	if err := checkReferences("/connections/github/secret_refs/token", []byte(`"`+ref+`"`)); err != nil {
+		t.Errorf("the reference the playbook proposes is refused: %v", err)
+	}
+	if probes := between(t, playbook, "- Probes take names and arguments", "\n- "); !strings.Contains(probes, "leave out a flag whose value has a space in it") {
+		t.Error("the playbook doesn't say which flags the init probe can't take")
+	}
+	if rule := between(t, playbook, "- **GitHub** needs no separate token", "\n\n"); !strings.Contains(rule, "never in `open-conduit.init`'s `flags`") {
+		t.Error("the ground rule on GitHub doesn't say where a session pins the login")
+	}
+}
+
 // Setup ends with an agent on an issue the owner picked, once the daemon they
 // started passes doctor. The assistant never starts the daemon itself.
 func TestPlaybookFinish(t *testing.T) {
@@ -243,7 +272,7 @@ func TestPlaybookFinish(t *testing.T) {
 		"`{{bin}} doctor --check-secrets`",
 		"**Offer to start on one issue.** Once doctor passes",
 		"read an issue from outside the project before they claim it",
-		"`{{bin}} claim SCOPE#12`",
+		"`{{bin}} claim SCOPE#12`", "JSON, which ends with `\"message\": \"claimed OWNER/NAME#12\"`",
 		"on the **Configuration** page, the scope's section has \"Claim an issue in OWNER/NAME by hand\"",
 		"**Start Work**", "It doesn't start on a GitHub issue",
 		"`agent-in-progress`", "`{{bin}} tui`", "`agent/issue-12`", "Ask them to tell you when it's running",
