@@ -65,3 +65,5 @@ The tests run on core's test tooling, so none needs a real service or a real Cla
 
 - `store_test.go` runs the KV store over `protocol/sdk/sdktest`, an in-memory host.
 - `daemon_session_test.go` and `daemon_changeset_test.go` run the package in the real daemon with `extensiontest`, with a scripted stand-in for the Claude Code CLI or a fake OpenAI-compatible endpoint (`httptest`) for `chat-completions`, and check the Setup page through the management client's pages, panels and actions. `extensiontest` builds `open-conduit` and `os` at the version `go.mod` pins, from its `tool` directives. CI runs `make check`, and `make certify` against Open Conduit's `main` and its latest release. A release older than the commit `go.mod` requires is skipped.
+
+Made by [Intellicution](https://intellicution.com/).
