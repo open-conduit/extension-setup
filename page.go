@@ -132,7 +132,9 @@ func grantLabels(names []string, offered []domain.BindingGrant) []string {
 // Conversation is a session's Events as messages, in the order they were
 // accepted: the request it started with, what each side said, the agent's
 // questions with the answers given, and a note for each probe and change
-// set Event. Only the latest extension.MaxPanelMessages are kept.
+// set Event. What an operator wrote or did is By the Event's actor, so each
+// reader sees whose it is. Only the latest extension.MaxPanelMessages are
+// kept.
 func Conversation(events []domain.AcceptedEvent) []extension.PanelMessage {
 	slices.SortStableFunc(events, func(a, b domain.AcceptedEvent) int {
 		switch {
@@ -154,7 +156,7 @@ func Conversation(events []domain.AcceptedEvent) []extension.PanelMessage {
 			if json.Unmarshal(e.Data.Data, &s) != nil || strings.TrimSpace(s.Opening) == "" {
 				continue
 			}
-			m.From, m.Text = extension.MessageOperator, s.Opening
+			m.From, m.By, m.Text = extension.MessageOperator, e.Actor, s.Opening
 		case TypeMessage:
 			var x Message
 			if json.Unmarshal(e.Data.Data, &x) != nil || strings.TrimSpace(x.Text) == "" {
@@ -163,7 +165,7 @@ func Conversation(events []domain.AcceptedEvent) []extension.PanelMessage {
 			m.From, m.Text = extension.MessageAgent, x.Text
 			m.Label = "Assistant"
 			if x.Role == RoleOperator {
-				m.From, m.Label = extension.MessageOperator, ""
+				m.From, m.By, m.Label = extension.MessageOperator, e.Actor, ""
 			}
 		case TypeQuestion:
 			var q Question
@@ -186,13 +188,13 @@ func Conversation(events []domain.AcceptedEvent) []extension.PanelMessage {
 			if i, ok := asked[x.Question]; ok {
 				out[i].Chosen = extension.Clip(x.Answer, extension.MaxPanelTitle)
 			}
-			m.From, m.Text = extension.MessageOperator, x.Answer
+			m.From, m.By, m.Text = extension.MessageOperator, e.Actor, x.Answer
 		default:
-			line, ok := note(e)
+			line, by, ok := note(e)
 			if !ok {
 				continue
 			}
-			m.From, m.Label, m.Text = extension.MessageNote, "Changes", line
+			m.From, m.By, m.Label, m.Text = extension.MessageNote, by, "Changes", line
 			if e.Type == TypeProbe {
 				m.Label = "Check"
 			}
@@ -235,14 +237,16 @@ func clipText(s string) string {
 }
 
 // note is a probe or change set Event as a short line: what the agent ran,
-// proposed or withdrew, and what the operator decided, validated or
-// applied.
-func note(e domain.Event) (string, bool) {
+// proposed or withdrew, and what an operator decided, validated or applied.
+// by is the operator who decided or validated, whom the host names beside
+// the line, so the line itself doesn't say who: every reader gets the same
+// one.
+func note(e domain.Event) (line, by string, ok bool) {
 	switch e.Type {
 	case TypeProposal:
 		var p Proposal
 		if json.Unmarshal(e.Data.Data, &p) != nil || p.Change == "" {
-			return "", false
+			return "", "", false
 		}
 		what := p.Title
 		if what == "" {
@@ -252,42 +256,42 @@ func note(e domain.Event) (string, bool) {
 		if n := len(p.Diagnostics); n > 0 {
 			line += " (" + plural(n, "problem") + ")"
 		}
-		return line, true
+		return line, "", true
 	case TypeDecision:
 		var d Decision
 		if json.Unmarshal(e.Data.Data, &d) != nil || len(d.Changes) == 0 || d.Decision == "" {
-			return "", false
+			return "", "", false
 		}
-		who, verb := "You", d.Decision
-		if d.Decision == StateWithdrawn {
-			who, verb = "The assistant", "withdrew"
+		did, by := "The assistant withdrew", ""
+		if d.Decision != StateWithdrawn {
+			did, by = strings.ToUpper(d.Decision[:1])+d.Decision[1:], e.Actor
 		}
-		line := who + " " + verb + " " + strings.Join(d.Changes, ", ")
+		line := did + " " + strings.Join(d.Changes, ", ")
 		if d.Reason != "" {
 			line += ": " + d.Reason
 		}
-		return line, true
+		return line, by, true
 	case TypeChecks:
 		var c Checks
 		if json.Unmarshal(e.Data.Data, &c) != nil || c.ofNothing() {
-			return "", false
+			return "", "", false
 		}
-		who := "The assistant"
+		did, by := "The assistant validated", ""
 		if c.Source == RoleOperator {
-			who = "You"
+			did, by = "Validated", e.Actor
 		}
 		if c.Valid {
-			return fmt.Sprintf("%s validated the approved changes: %s, valid", who, plural(c.Approved, "change")), true
+			return fmt.Sprintf("%s the approved changes: %s, valid", did, plural(c.Approved, "change")), by, true
 		}
-		line := fmt.Sprintf("%s validated the approved changes: %s", who, plural(len(c.Diagnostics), "problem"))
+		line := fmt.Sprintf("%s the approved changes: %s", did, plural(len(c.Diagnostics), "problem"))
 		for _, d := range c.Diagnostics {
 			line += "\n- " + diagnostic(d)
 		}
-		return line, true
+		return line, by, true
 	case TypeProbe:
 		var p ProbeEvent
 		if json.Unmarshal(e.Data.Data, &p) != nil || p.Probe == "" {
-			return "", false
+			return "", "", false
 		}
 		what := p.Command
 		if what == "" {
@@ -305,15 +309,15 @@ func note(e domain.Event) (string, bool) {
 		case p.Redacted:
 			line += " (output withheld: it looked like it held a secret)"
 		}
-		return line, true
+		return line, "", true
 	case TypeApplied:
 		var a Applied
 		if json.Unmarshal(e.Data.Data, &a) != nil || a.Generation == "" {
-			return "", false
+			return "", "", false
 		}
-		return "Applied " + strings.Join(a.Changes, ", ") + " as generation " + a.Generation, true
+		return "Applied " + strings.Join(a.Changes, ", ") + " as generation " + a.Generation, "", true
 	}
-	return "", false
+	return "", "", false
 }
 
 // diagnostic is one problem the configuration's validation found: where,

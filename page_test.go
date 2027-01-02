@@ -19,10 +19,13 @@ func TestThePageValidates(t *testing.T) {
 
 // The conversation is the session's Events in acceptance order: what each
 // side said, the question with the answer given, and a note for each probe
-// and change set Event. Other Events are not part of it.
+// and change set Event. Other Events are not part of it. What an operator
+// wrote, decided or validated is By the Event's actor; nothing else is By
+// anyone.
 func TestConversation(t *testing.T) {
+	const ada = "operator:ada"
 	ev := func(seq uint64, typ, schema string, v any) domain.AcceptedEvent {
-		return domain.AcceptedEvent{Sequence: seq, Event: domain.Event{Type: typ, Data: payload(schema, v)}}
+		return domain.AcceptedEvent{Sequence: seq, Event: domain.Event{Type: typ, Actor: ada, Data: payload(schema, v)}}
 	}
 	msgs := Conversation([]domain.AcceptedEvent{
 		ev(5, TypeAnswer, SchemaAnswer, Answer{Question: "q1", Answer: "dotfiles"}),
@@ -40,6 +43,8 @@ func TestConversation(t *testing.T) {
 		// one that found problems keeps it.
 		ev(15, TypeChecks, SchemaChecks, Checks{Source: RoleAgent, Valid: true}),
 		ev(16, TypeChecks, SchemaChecks, Checks{Source: RoleOperator, Valid: true}),
+		ev(17, TypeDecision, SchemaDecision, Decision{Changes: []string{"c1", "c2"}, Decision: StateApproved}),
+		ev(18, TypeChecks, SchemaChecks, Checks{Source: RoleOperator, Approved: 1, Diagnostics: []inproc.ConfigDiagnostic{{Code: "invalid", Message: "no scopes"}}}),
 		ev(14, TypeProposal, SchemaProposal, Proposal{Change: "c2", Title: "Let the Slack agent open PRs", Edits: []ProposalEdit{{Op: OpAdd, Pointer: "/x"}, {Op: OpAdd, Pointer: "/y"}}}),
 		ev(0, TypeStart, SchemaStart, Start{Opening: "Let the Slack agent open PRs."}),
 		ev(12, TypeMessage, SchemaMessage, Message{Role: RoleAgent}),
@@ -48,28 +53,30 @@ func TestConversation(t *testing.T) {
 			{Code: "invalid", Message: "no scopes"},
 		}}),
 	})
-	want := []struct{ from, label, text string }{
-		{extension.MessageOperator, "", "Let the Slack agent open PRs."},
-		{extension.MessageAgent, "Assistant", "Claude Code is **signed in**."},
-		{extension.MessageOperator, "", "hello\nthere\nnow"},
-		{extension.MessageNote, "Check", "The assistant ran gh auth status: which logins you have"},
-		{extension.MessageAgent, "Assistant asks", "Which repository?\n\nBoth are checked out."},
-		{extension.MessageOperator, "", "dotfiles"},
-		{extension.MessageNote, "Changes", "Proposed c1: replace /scopes/setup/name (1 problem)"},
-		{extension.MessageNote, "Changes", "You rejected c4: not yet"},
-		{extension.MessageNote, "Changes", "The assistant withdrew c3"},
-		{extension.MessageNote, "Changes", "You validated the approved changes: 2 changes, valid"},
-		{extension.MessageNote, "Changes", "Applied c1, c2 as generation 2"},
-		{extension.MessageNote, "Changes", "The assistant validated the approved changes: 2 problems\n" +
+	want := []struct{ from, by, label, text string }{
+		{extension.MessageOperator, ada, "", "Let the Slack agent open PRs."},
+		{extension.MessageAgent, "", "Assistant", "Claude Code is **signed in**."},
+		{extension.MessageOperator, ada, "", "hello\nthere\nnow"},
+		{extension.MessageNote, "", "Check", "The assistant ran gh auth status: which logins you have"},
+		{extension.MessageAgent, "", "Assistant asks", "Which repository?\n\nBoth are checked out."},
+		{extension.MessageOperator, ada, "", "dotfiles"},
+		{extension.MessageNote, "", "Changes", "Proposed c1: replace /scopes/setup/name (1 problem)"},
+		{extension.MessageNote, ada, "Changes", "Rejected c4: not yet"},
+		{extension.MessageNote, "", "Changes", "The assistant withdrew c3"},
+		{extension.MessageNote, ada, "Changes", "Validated the approved changes: 2 changes, valid"},
+		{extension.MessageNote, "", "Changes", "Applied c1, c2 as generation 2"},
+		{extension.MessageNote, "", "Changes", "The assistant validated the approved changes: 2 problems\n" +
 			"- /secrets/github: policy_denied: the daemon's policy does not allow the secret scheme keyring; use one of: aws-sm\n" +
 			"- invalid: no scopes"},
-		{extension.MessageNote, "Changes", "Proposed c2: Let the Slack agent open PRs"},
+		{extension.MessageNote, "", "Changes", "Proposed c2: Let the Slack agent open PRs"},
+		{extension.MessageNote, ada, "Changes", "Approved c1, c2"},
+		{extension.MessageNote, ada, "Changes", "Validated the approved changes: 1 problem\n- invalid: no scopes"},
 	}
 	if len(msgs) != len(want) {
 		t.Fatalf("messages: %+v", msgs)
 	}
 	for i, w := range want {
-		if m := msgs[i]; m.From != w.from || m.Label != w.label || m.Text != w.text {
+		if m := msgs[i]; m.From != w.from || m.By != w.by || m.Label != w.label || m.Text != w.text {
 			t.Errorf("message %d: %+v, want %+v", i, m, w)
 		}
 	}

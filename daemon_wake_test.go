@@ -16,10 +16,9 @@ import (
 // rejection each give it a turn, and the rejection of its last open change
 // tells it nothing is left to apply.
 
-// wakeSession starts a session whose agent plays turns, with the operations
-// to propose and wait on the apply, and returns the session and whether
-// its Work is parked (waiting) or done (completed).
-func wakeSession(t *testing.T, turns ...extensiontest.Turn) (*extensiontest.Instance, *extensiontest.Claude, client.ActionTarget, func() bool) {
+// wakeDaemon is a daemon whose setup sessions' agent plays turns, with the
+// operations to propose and wait on the apply.
+func wakeDaemon(t *testing.T, turns ...extensiontest.Turn) (*extensiontest.Instance, *extensiontest.Claude) {
 	t.Helper()
 	fake := t.TempDir()
 	claude, err := extensiontest.FakeClaude(fake, turns...)
@@ -28,7 +27,14 @@ func wakeSession(t *testing.T, turns ...extensiontest.Turn) (*extensiontest.Inst
 	}
 	binding := setupBinding(fake, claude.Path)
 	binding["operations"] = []string{"read_context", "wait", "declare_outcome", "setup.say", "setup.ask", "setup.propose", "setup.await_apply"}
-	d := extensiontest.Daemon(t, extensiontest.Package("."), extensiontest.Options{Config: setupDaemonConfig(binding)})
+	return extensiontest.Daemon(t, extensiontest.Package("."), extensiontest.Options{Config: setupDaemonConfig(binding)}), claude
+}
+
+// wakeSession starts a session on a wakeDaemon, and returns the session and
+// whether its Work is parked (waiting) or done (completed).
+func wakeSession(t *testing.T, turns ...extensiontest.Turn) (*extensiontest.Instance, *extensiontest.Claude, client.ActionTarget, func() bool) {
+	t.Helper()
+	d, claude := wakeDaemon(t, turns...)
 	c := d.Client()
 	res, err := c.InvokeAction(context.Background(), client.ActionTarget{ScopeID: "setup"}, "setup", "start", "opus", "start")
 	if err != nil {
